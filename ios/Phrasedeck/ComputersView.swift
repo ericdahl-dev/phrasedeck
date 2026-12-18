@@ -12,7 +12,9 @@ struct ComputersView: View {
         NavigationStack {
             List {
                 ForEach(model.helpers) { helper in
-                    HStack {
+                    // The dot goes by the name, however tall the row. Its spacing is set, since the
+                    // default shrinks next to a dongle's switch.
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         StatusDot(status: model.status(of: helper))
                         VStack(alignment: .leading) {
                             HStack {

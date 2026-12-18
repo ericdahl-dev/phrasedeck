@@ -58,8 +58,8 @@ static std::vector<uint8_t> data(uint8_t id, size_t n, uint8_t fill = 0xAB) {
     return f;
 }
 
-static Event feed(Updater& u, const std::vector<uint8_t>& f, bool idle = true) {
-    return u.feed(f.data(), f.size(), kToken, idle);
+static Event feed(Updater& u, const std::vector<uint8_t>& f, bool idle = true, uint32_t now = 0) {
+    return u.feed(f.data(), f.size(), kToken, idle, now);
 }
 
 static void expectFailed(const Event& e, uint8_t id, Code code) {
@@ -199,21 +199,68 @@ void test_it_takes_only_its_own_frames() {
     TEST_ASSERT_FALSE(u.takes(other, 2));
 }
 
+// The phone's app may be asleep with the link still up: an update that stops coming in ends, so
+// Sends work again.
+void test_an_update_that_stops_coming_in_is_dropped() {
+    using firmware_update::kStallMs;
+    FakeSlot slot;
+    Updater u(slot);
+    TEST_ASSERT_FALSE(u.stalled(kStallMs));  // none coming in
+    const uint32_t start = 0xFFFFFF00u;      // millis() wraps during it
+    feed(u, begin(1, 300), true, start);
+    TEST_ASSERT_FALSE(u.stalled(start + kStallMs - 1));
+    feed(u, data(1, 100), true, start + kStallMs - 1);
+    TEST_ASSERT_FALSE(u.stalled(start + kStallMs));
+    TEST_ASSERT_TRUE(slot.open);
+    TEST_ASSERT_TRUE(u.stalled(start + 2 * kStallMs));
+    TEST_ASSERT_FALSE(slot.open);
+    TEST_ASSERT_FALSE(u.receiving());
+    TEST_ASSERT_FALSE(u.stalled(start + 3 * kStallMs));  // once
+    expectFailed(feed(u, data(1, 100)), 1, Code::BadFrame);
+}
+
+// Only more of this update counts as coming in.
+void test_other_frames_dont_keep_a_stalled_update_going() {
+    using firmware_update::kStallMs;
+    FakeSlot slot;
+    Updater u(slot);
+    feed(u, begin(1, 300), true, 0);
+    feed(u, frame(2, 0), true, kStallMs - 1);
+    feed(u, data(9, 10), true, kStallMs - 1);
+    TEST_ASSERT_TRUE(u.stalled(kStallMs));
+}
+
 // New firmware is on trial until the phone reaches it; if it never does, the old one comes back.
 void test_new_firmware_the_phone_never_reaches_is_undone() {
     Trial t;
     TEST_ASSERT_FALSE(t.expired(firmware_update::kTrialMs + 1));  // not on trial: flashed over USB, or kept
     t.start();
+    TEST_ASSERT_FALSE(t.wantsKeeping(1000));
     TEST_ASSERT_FALSE(t.expired(firmware_update::kTrialMs - 1));
     TEST_ASSERT_TRUE(t.expired(firmware_update::kTrialMs));
 }
 
 void test_new_firmware_the_phone_reaches_is_kept() {
     Trial t;
-    TEST_ASSERT_FALSE(t.keep());
+    t.phoneHere();
+    TEST_ASSERT_FALSE(t.wantsKeeping(0));  // not on trial
     t.start();
-    TEST_ASSERT_TRUE(t.keep());
-    TEST_ASSERT_FALSE(t.keep());  // once
+    t.phoneHere();
+    TEST_ASSERT_TRUE(t.wantsKeeping(1000));
+    t.end();
+    TEST_ASSERT_FALSE(t.wantsKeeping(5000));
+    TEST_ASSERT_FALSE(t.expired(firmware_update::kTrialMs));
+}
+
+// Keeping it is a flash write, which can fail: it's tried again, a second apart, and firmware the
+// phone has reached isn't undone meanwhile.
+void test_keeping_new_firmware_is_tried_until_it_works() {
+    Trial t;
+    t.start();
+    t.phoneHere();
+    TEST_ASSERT_TRUE(t.wantsKeeping(1000));
+    TEST_ASSERT_FALSE(t.wantsKeeping(1999));
+    TEST_ASSERT_TRUE(t.wantsKeeping(2000));
     TEST_ASSERT_FALSE(t.expired(firmware_update::kTrialMs));
 }
 
@@ -236,7 +283,10 @@ int main() {
     RUN_TEST(test_stop_or_a_lost_phone_ends_it);
     RUN_TEST(test_a_new_begin_replaces_an_update_that_never_finished);
     RUN_TEST(test_it_takes_only_its_own_frames);
+    RUN_TEST(test_an_update_that_stops_coming_in_is_dropped);
+    RUN_TEST(test_other_frames_dont_keep_a_stalled_update_going);
     RUN_TEST(test_new_firmware_the_phone_never_reaches_is_undone);
+    RUN_TEST(test_keeping_new_firmware_is_tried_until_it_works);
     RUN_TEST(test_new_firmware_the_phone_reaches_is_kept);
     RUN_TEST(test_the_marker_names_the_version);
     return UNITY_END();

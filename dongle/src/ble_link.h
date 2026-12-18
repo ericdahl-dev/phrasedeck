@@ -23,7 +23,10 @@ using OnWrite = void (*)(const uint8_t* data, size_t len, const phrase_link::Tok
 // Called on the NimBLE host task when the phone's connection ends.
 using OnGone = void (*)();
 
-bool start(OnWrite onWrite, OnGone onGone);
+// Called on the NimBLE host task once a second.
+using OnTick = void (*)();
+
+bool start(OnWrite onWrite, OnGone onGone, OnTick onTick);
 
 // Asks the phone for its shortest connection interval (15 ms on iOS), for a firmware update: each
 // write takes a round trip or two. It lasts until the phone disconnects.

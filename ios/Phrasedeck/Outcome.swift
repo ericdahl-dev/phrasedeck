@@ -107,7 +107,12 @@ enum Outcome {
 
     /// A firmware update that ended before the dongle took it: it runs what it ran.
     static func firmware(_ failure: Dongle.Failure, on computer: Helper) -> String {
-        "Not updated: \(reason(failure, named: computer.name).1) It still runs the old one."
+        switch failure {
+        case .lost, .result(.badFrame), .result(.notStarted):  // it dropped an update that stopped coming in
+            "Not updated: the update was interrupted. Keep phrasedeck open and try again. \(computer.name) still runs the old firmware."
+        default:
+            "Not updated: \(reason(failure, named: computer.name).1) It still runs the old one."
+        }
     }
     static func firmwareWentBack(on computer: Helper) -> String {
         "\(computer.name) went back to its old firmware. Try the update again."

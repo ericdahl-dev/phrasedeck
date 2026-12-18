@@ -534,6 +534,34 @@ struct DongleSenderTests {
         }
     }
 
+    /// The last bytes went out and the link dropped before the dongle's response: it may have them all.
+    @Test func aLinkLostOnTheLastBytesIsNotAFailure() async throws {
+        link.failWrite = (2, .lost)
+
+        try await sender().update(dongle, to: Data(count: 300), token: token) { _ in }
+    }
+
+    /// With no link to write them on, the last bytes never went out.
+    @Test func lastBytesThatWereNeverSentAreAFailure() async {
+        link.failWrite = (2, .notInRange)
+
+        await #expect(throws: Dongle.Failure.notInRange) {
+            try await sender().update(dongle, to: Data(count: 300), token: token) { _ in }
+        }
+    }
+
+    /// The dongle may have started without the app hearing it: Stop frees it for Sends.
+    @Test func anUpdateTheAppGivesUpOnIsStopped() async throws {
+        link.updateBeginAnswer = { _ in [] }
+
+        await #expect(throws: Dongle.Failure.noResult) {
+            try await sender().update(dongle, to: Data(count: 300), token: token) { _ in }
+        }
+
+        let begin = try #require(link.writes.first)
+        #expect(link.writes.last == Dongle.stop(id: begin[1]))
+    }
+
     /// With every byte in, a lost link may just be the restart: what runs afterward tells.
     @Test func aLinkLostAfterTheLastByteIsNotAFailure() async throws {
         link.dropAfterWrite = 1

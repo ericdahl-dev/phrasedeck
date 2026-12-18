@@ -49,7 +49,7 @@ phrase_link::Receiver g_receiver;  // host task only
 app_slot::Spare g_spare;
 firmware_update::Updater g_updater(g_spare);  // host task only
 std::atomic<int> g_install{-1};               // the id of an update that's all in
-std::atomic<bool> g_phoneAsked{false};        // the phone reached this firmware, with its Token
+std::atomic<bool> g_phoneHere{false};        // the phone reached this firmware, with its Token
 
 void logHeap(const char* when) {
     Serial.printf("heap (%s): internal free %u, largest %u, least since boot %u; psram free %u; typing stack left %u\n",
@@ -87,11 +87,11 @@ void onUpdateWrite(const uint8_t* data, size_t len, const phrase_link::Token& to
         bool idle = false;
         holds = g_typing.compare_exchange_strong(idle, true);
     }
-    const Event e = g_updater.feed(data, len, token, holds);
+    const Event e = g_updater.feed(data, len, token, holds, millis());
     switch (e.kind) {
         case Event::Kind::None: return;
         case Event::Kind::Ask:
-            g_phoneAsked.store(true);
+            g_phoneHere.store(true);
             ble_link::notify(firmware_update::versionResult(e.id, firmware_update::kVersion));
             break;
         case Event::Kind::Started:
@@ -100,6 +100,8 @@ void onUpdateWrite(const uint8_t* data, size_t len, const phrase_link::Token& to
             ble_link::notify(phrase_link::result(e.id, phrase_link::Code::Typed, ""));
             return;
         case Event::Kind::Complete:
+            Serial.printf("firmware: all in; bluetooth task stack left %u\n",
+                          unsigned(uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t)));
             g_install.store(e.id);  // the loop task has g_typing now
             return;
         case Event::Kind::Failed:
@@ -114,6 +116,13 @@ void onUpdateWrite(const uint8_t* data, size_t len, const phrase_link::Token& to
 void onPhoneGone() {
     if (!g_updater.phoneGone()) return;
     Serial.println("firmware: the phone left before the update was in; nothing changed");
+    g_typing.store(false);
+}
+
+// NimBLE host task, once a second.
+void onTick() {
+    if (!g_updater.stalled(millis())) return;
+    Serial.println("firmware: the update stopped coming in; nothing changed");
     g_typing.store(false);
 }
 
@@ -140,6 +149,7 @@ void onSendWrite(const uint8_t* data, size_t len, const phrase_link::Token& toke
     switch (e.kind) {
         case phrase_link::Event::Kind::None: return;
         case phrase_link::Event::Kind::Ready:
+            g_phoneHere.store(true);
             if (!startJob(g_receiver.text(), e.id, e.enter, true)) {
                 ble_link::notify(phrase_link::result(e.id, phrase_link::Code::Busy, ""));
             }
@@ -152,6 +162,7 @@ void onSendWrite(const uint8_t* data, size_t len, const phrase_link::Token& toke
             if (g_typing.load() && g_job.fromPhone && g_job.id == e.id) g_stop.store(true);
             return;
         case phrase_link::Event::Kind::Jiggler:
+            g_phoneHere.store(true);
             if (e.jiggler != phrase_link::Jiggler::Ask) setJiggler(e.jiggler == phrase_link::Jiggler::On);
             ble_link::notify(phrase_link::jigglerResult(e.id, g_jigglerOn.load()));
             return;
@@ -255,7 +266,7 @@ void setup() {
         Serial.println("couldn't start the typing task");
         return;  // no typing: don't take Sends
     }
-    if (!ble_link::start(onSendWrite, onPhoneGone)) Serial.println("ble: couldn't start");
+    if (!ble_link::start(onSendWrite, onPhoneGone, onTick)) Serial.println("ble: couldn't start");
     status();
     logHeap("boot");
 }
@@ -266,13 +277,16 @@ void loop() {
     }
     const int arrived = g_install.exchange(-1);
     if (arrived >= 0) install(uint8_t(arrived));
-    if (g_phoneAsked.exchange(false) && g_trial.keep()) {
-        Serial.println(app_slot::keep() ? "firmware: the phone is here; keeping this version"
-                                        : "firmware: couldn't keep this version");
+    if (g_phoneHere.exchange(false)) g_trial.phoneHere();
+    if (g_trial.wantsKeeping(millis())) {
+        const bool kept = app_slot::keep();
+        if (kept) g_trial.end();
+        Serial.println(kept ? "firmware: the phone is here; keeping this version"
+                            : "firmware: couldn't keep this version; trying again");
     }
     if (g_trial.expired(millis()) && !g_typing.load()) {
         Serial.println("firmware: the phone never came; going back to the version before");
-        g_trial.keep();  // one try
+        g_trial.end();  // one try
         app_slot::undo();
     }
     usb_keyboard::Port usb;

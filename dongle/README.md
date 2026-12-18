@@ -108,22 +108,22 @@ runs an older version. The phone sends the whole image (about 700 KB) with the a
 types meanwhile.
 
 - **Versions:** raise the number in `lib/firmware_update/firmware_version.h` with every firmware
-  change that ships, or the app won't offer it. `ios/scripts/dongle_firmware.sh` builds the image
+  change that ships, or the app won't offer it; CI checks (`tools/check_version.sh`). `ios/scripts/dongle_firmware.sh` builds the image
   into the app; the release workflow runs it. An app built without it offers no update.
 - **The first time is over USB:** firmware from before updates can't take one. Flash it once, below.
 - **A failed update changes nothing.** The image goes to the app slot that isn't running, and the
   dongle starts it only once ESP-IDF has checked it (checksum, SHA-256 and chip). If the link drops,
-  start again.
-- **New firmware is on trial** until the phone reaches it and shows its Token. The app does that
-  right after an update. If the phone doesn't within 5 minutes, or the dongle restarts or is
+  or nothing more comes for 30 s, the dongle drops the update. Start again.
+- **New firmware is on trial** until the phone reaches it and shows its Token: the app asks for
+  the version right after an update, and a Phrase or the jiggler's switch counts too. If the phone doesn't within 5 minutes, or the dongle restarts or is
   unplugged first, the old firmware comes back. `status` says `(on trial)` meanwhile.
 - **Who can update it:** the bonded phone, with the Token, over the encrypted link, as for a Send.
   Images aren't signed: whoever controls that phone, or can plug the dongle in and hold BOOT, can put
   any firmware on it.
 - The phone, its Token, the jiggler setting and the key interval stay.
 
-Not checked on a device yet: an update from a phone, how long it takes, and the way back to the old
-firmware.
+Checked on a device on 2026-12-18: an iPhone updated the dongle from version 1 to 2 in about 2 minutes
+15 seconds. Not checked yet: the way back to the old firmware.
 
 ## Mouse jiggler
 

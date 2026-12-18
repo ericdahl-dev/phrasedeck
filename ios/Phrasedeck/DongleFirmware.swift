@@ -69,43 +69,60 @@ extension DongleSender {
     func update(_ dongle: UUID, to image: Data, token: String?,
                 progress: (Double) -> Void) async throws {
         try await alone(with: dongle, token: token) { channel, id, token in
-            let results = channel.results
-            try await channel.write(Dongle.beginUpdate(id: id, size: image.count, token: token))
-            let (begun, _) = try await Self.result(for: id, in: results, within: resultTimeout(0))
-            guard begun.code == .typed else { throw Dongle.Failure.result(begun.code) }
-
-            // Listens while the image goes out: the dongle may end the update before its last byte.
-            let end = UpdateEnd()
-            let listening = Task {
-                for try await data in results {
-                    if let result = Dongle.result(data), result.id == id { end.code = result.code; return }
-                }
+            do {
+                try await Self.update(channel, id: id, to: image, token: token, timeout: resultTimeout(0), progress: progress)
+            } catch let failure as Dongle.Failure {
+                // The dongle may still be waiting for the image, and busy with it, unless it
+                // ended the update itself.
+                if case .result = failure { throw failure }
+                try? await channel.write(Dongle.stop(id: id))
+                throw failure
+            } catch {
+                try? await channel.write(Dongle.stop(id: id))
+                throw error
             }
-            defer { listening.cancel() }
-
-            let size = channel.writeLength - 2
-            guard size > 0 else { throw Dongle.Failure.writeTooShort(channel.writeLength) }
-            var sent = image.startIndex
-            while sent < image.endIndex, end.code == nil {
-                if Task.isCancelled {
-                    try? await channel.write(Dongle.stop(id: id))
-                    throw CancellationError()
-                }
-                let next = min(sent + size, image.endIndex)
-                try await channel.write(Dongle.imageFrame(id: id, image[sent..<next]))
-                sent = next
-                progress(Double(sent - image.startIndex) / Double(image.count))
-            }
-            // The dongle checks the image, answers and restarts. No answer, or a lost link, may just
-            // be the restart.
-            let timeout = Task {
-                try await Task.sleep(for: resultTimeout(0))
-                listening.cancel()
-            }
-            _ = try? await listening.value
-            timeout.cancel()
-            if let code = end.code, code != .typed { throw Dongle.Failure.result(code) }
         }
+    }
+
+    private static func update(_ channel: any DongleChannel, id: UInt8, to image: Data, token: Data,
+                               timeout: Duration, progress: (Double) -> Void) async throws {
+        let size = channel.writeLength - 2
+        guard size > 0 else { throw Dongle.Failure.writeTooShort(channel.writeLength) }
+        let results = channel.results
+        try await channel.write(Dongle.beginUpdate(id: id, size: image.count, token: token))
+        let (begun, _) = try await result(for: id, in: results, within: timeout)
+        guard begun.code == .typed else { throw Dongle.Failure.result(begun.code) }
+
+        // Listens while the image goes out: the dongle may end the update before its last byte.
+        let end = UpdateEnd()
+        let listening = Task {
+            for try await data in results {
+                if let result = Dongle.result(data), result.id == id { end.code = result.code; return }
+            }
+        }
+        defer { listening.cancel() }
+
+        var sent = image.startIndex
+        while sent < image.endIndex, end.code == nil {
+            try Task.checkCancellation()
+            let next = min(sent + size, image.endIndex)
+            do {
+                try await channel.write(Dongle.imageFrame(id: id, image[sent..<next]))
+            } catch Dongle.Failure.lost where next == image.endIndex {
+                return  // the dongle may have every byte: what runs afterward tells
+            }
+            sent = next
+            progress(Double(sent - image.startIndex) / Double(image.count))
+        }
+        // The dongle checks the image, answers and restarts. No answer, or a lost link, may just
+        // be the restart.
+        let giveUp = Task {
+            try await Task.sleep(for: timeout)
+            listening.cancel()
+        }
+        _ = try? await listening.value
+        giveUp.cancel()
+        if let code = end.code, code != .typed { throw Dongle.Failure.result(code) }
     }
 }
 

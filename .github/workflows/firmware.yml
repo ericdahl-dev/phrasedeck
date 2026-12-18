@@ -41,6 +41,10 @@ jobs:
           path: ~/.cache/phrasedeck/pio-build-cache
           key: pio-build-${{ github.sha }}
           restore-keys: pio-build-
+      # Dongles get a firmware change only if its version went up.
+      - run: tools/check_version_test.sh && tools/check_version.sh
+        working-directory: dongle
+        if: steps.changes.outputs.run == 'true'
       - run: python3 -m unittest discover -s tools && tools/prune_build_cache_test.sh
         if: steps.changes.outputs.run == 'true'
       - run: touch "$RUNNER_TEMP/pio-build-start"

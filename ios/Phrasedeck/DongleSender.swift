@@ -53,7 +53,7 @@ final class DongleSender {
     private let link: any DongleLink
     private let resultTimeout: (Int) -> Duration
     private var nextID: UInt8 = 1
-    /// True from a Send's start until its Outcome.
+    /// True from a Send's start until its Outcome, and while the mouse jiggler is asked or changed.
     private var busy = false
     /// The Send that Stop ends: its id and channel, once its Begin is out.
     private var current: (id: UInt8, channel: any DongleChannel)?
@@ -102,7 +102,7 @@ final class DongleSender {
 
         let result: Dongle.Result
         do {
-            result = try await Self.result(for: id, in: results, within: resultTimeout(text.utf8.count))
+            (result, _) = try await Self.result(for: id, in: results, within: resultTimeout(text.utf8.count))
         } catch let failure as Dongle.Failure {
             throw failure
         } catch {
@@ -119,6 +119,25 @@ final class DongleSender {
         stopped = true
         guard let current else { return }
         try? await current.channel.write(Dongle.stop(id: current.id))
+    }
+
+    /// Turns the mouse jiggler on or off, or asks, and returns whether it's on now. It shares the
+    /// Sends' Results, so it's busy while one types. Firmware without a jiggler answers `.badFrame`.
+    func jiggler(_ ask: Dongle.Jiggler, of dongle: UUID, token: String?) async throws -> Bool {
+        guard !busy else { throw Dongle.Failure.result(.busy) }
+        guard let token = token.flatMap(Dongle.token(hex:)) else { throw Dongle.Failure.noToken }
+        busy = true
+        defer { busy = false }
+
+        let channel = try await link.open(dongle)
+        let id = nextID
+        nextID &+= 1
+        let results = channel.results
+        try await channel.write(Dongle.jiggler(id: id, ask, token: token))
+        let (result, data) = try await Self.result(for: id, in: results, within: resultTimeout(0))
+        guard result.code == .typed else { throw Dongle.Failure.result(result.code) }
+        guard let on = Dongle.jigglerIsOn(data) else { throw Dongle.Failure.noResult }
+        return on
     }
 
     /// Bonds with the dongle (iOS asks for the passkey) and returns its Token as 32 hex digits.
@@ -142,15 +161,15 @@ final class DongleSender {
 
     func scan() -> AsyncThrowingStream<[FoundDongle], any Error> { link.scan() }
 
-    /// The first Result for Send `id`; others are for earlier Sends. Lost when the link drops,
+    /// The first Result for Send `id`, and its bytes; others are for earlier Sends. Lost when the link drops,
     /// no Result when it takes longer than `timeout`.
     private static func result(for id: UInt8, in results: AsyncThrowingStream<Data, any Error>,
-                               within timeout: Duration) async throws -> Dongle.Result {
-        try await withThrowingTaskGroup(of: Dongle.Result?.self) { group in
+                               within timeout: Duration) async throws -> (Dongle.Result, Data) {
+        try await withThrowingTaskGroup(of: (Dongle.Result, Data)?.self) { group in
             group.addTask {
                 do {
                     for try await data in results {
-                        if let result = Dongle.result(data), result.id == id { return result }
+                        if let result = Dongle.result(data), result.id == id { return (result, data) }
                     }
                 } catch {}
                 throw Dongle.Failure.lost

@@ -171,6 +171,63 @@ struct DongleRouteTests {
         #expect(model.statusRoute(of: dongle) == .bluetooth)
     }
 
+    // MARK: mouse jiggler
+
+    @Test func theJigglerIsUnknownUntilAskedThenFollowsTheDongle() async throws {
+        let model = try await modelWithDongle()
+        let dongle = try #require(model.selectedHelper)
+        link.jigglerOn = true
+        #expect(model.jiggler(of: dongle) == nil)
+
+        await model.refreshJiggler(of: dongle)
+
+        #expect(model.jiggler(of: dongle) == true)
+    }
+
+    @Test func turningTheJigglerOnTurnsItOnOnTheDongle() async throws {
+        let model = try await modelWithDongle()
+        let dongle = try #require(model.selectedHelper)
+
+        #expect(await model.setJiggler(true, of: dongle) == nil)
+
+        #expect(link.jigglerOn)
+        #expect(model.jiggler(of: dongle) == true)
+    }
+
+    /// The switch goes back to what the dongle last said, and the message says why.
+    @Test func aJigglerThatCouldNotChangeStaysAsItWas() async throws {
+        let model = try await modelWithDongle()
+        let dongle = try #require(model.selectedHelper)
+        await model.refreshJiggler(of: dongle)
+        link.openError = .notInRange
+
+        let message = await model.setJiggler(true, of: dongle)
+
+        #expect(message == "Phrasedeck dongle isn't in range.")
+        #expect(model.jiggler(of: dongle) == false)
+    }
+
+    /// The dongle answers with its state, so a change it couldn't save shows.
+    @Test func aJigglerTheDongleDidNotChangeSaysSo() async throws {
+        let model = try await modelWithDongle()
+        let dongle = try #require(model.selectedHelper)
+        link.jigglerAnswer = { [Data([$0, 0x00, 0x00])] }
+
+        #expect(await model.setJiggler(true, of: dongle) == "Phrasedeck dongle couldn't save the change. Try again.")
+        #expect(model.jiggler(of: dongle) == false)
+    }
+
+    /// Older firmware has no jiggler, so there's nothing to show a switch for.
+    @Test func olderFirmwareHasNoJiggler() async throws {
+        let model = try await modelWithDongle()
+        let dongle = try #require(model.selectedHelper)
+        link.jigglerAnswer = { [Data([$0, 0x06])] }
+
+        await model.refreshJiggler(of: dongle)
+
+        #expect(model.jiggler(of: dongle) == nil)
+    }
+
     @Test func removingADongleRemovesItsToken() async throws {
         let model = try await modelWithDongle()
         let dongle = try #require(model.selectedHelper)

@@ -94,6 +94,16 @@ enum Outcome {
         }
     }
 
+    /// The mouse jiggler couldn't be changed. Nothing types, so there's no "Not typed" to lead with.
+    static func jiggler(_ failure: Dongle.Failure, on computer: Helper) -> String {
+        if failure == .result(.badFrame) { return "\(computer.name)'s firmware has no mouse jiggler. Update it first." }
+        let why = reason(failure, named: computer.name).1
+        return why.prefix(1).uppercased() + why.dropFirst()
+    }
+    static func jigglerNotSaved(on computer: Helper) -> String {
+        "\(computer.name) couldn't save the change. Try again."
+    }
+
     // Pairing problems the app finds before or after asking the helper.
     static let badCode = "Enter the 6-digit code from phrased pair."
     static func qrMismatch(on helper: Helper) -> String {

@@ -26,7 +26,7 @@ const char* const kService = "6b1d0000-5e2a-4c6e-9a51-2f1c8d7e4a10";
 const char* const kSendChar = "6b1d0001-5e2a-4c6e-9a51-2f1c8d7e4a10";
 const char* const kResultChar = "6b1d0002-5e2a-4c6e-9a51-2f1c8d7e4a10";
 const char* const kTokenChar = "6b1d0003-5e2a-4c6e-9a51-2f1c8d7e4a10";
-const char* const kStore = "dongle";  // NVS namespace: the phone's address and its Token
+const char* const kStore = "dongle";  // NVS namespace: the phone's address, its Token and the jiggler
 
 constexpr int kNone = -1;
 
@@ -325,6 +325,22 @@ bool notify(const std::vector<uint8_t>& result) {
     os_mbuf* om = ble_hs_mbuf_from_flat(result.data(), result.size());
     if (om == nullptr) return false;
     return ble_gatts_notify_custom(static_cast<uint16_t>(handle), g_result->getHandle(), om) == 0;  // takes om
+}
+
+bool saveJiggler(bool on) {
+    Preferences p;
+    if (!p.begin(kStore, false)) return false;
+    const bool ok = p.putBool("jiggler", on) == 1;
+    p.end();
+    return ok;
+}
+
+bool loadJiggler() {
+    Preferences p;
+    if (!p.begin(kStore, true)) return false;
+    const bool on = p.getBool("jiggler", false);
+    p.end();
+    return on;
 }
 
 bool hasPhone() { return g_hasPhoneFlag.load(); }

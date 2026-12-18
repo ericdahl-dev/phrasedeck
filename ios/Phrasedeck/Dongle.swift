@@ -8,7 +8,9 @@ import Foundation
 /// Begin  01 id flags lenLo lenHi token[16] text...   flags bit 0: Send Enter
 /// Data   02 id text...                               appended until len bytes are in
 /// Stop   03 id                                       cancels Send id
+/// Jiggler 04 id ask token[16]                        mouse jiggler; ask: 00 off, 01 on, 02 only ask
 /// Result id code [character]                          notified once per Send
+/// Result id 00 state                                  for a Jiggler: 01 if it's on now, 00 if off
 /// ```
 enum Dongle {
     /// The name the dongle advertises.
@@ -28,6 +30,14 @@ enum Dongle {
     static let beginHeader = 5 + 16
     /// op and id.
     static let dataHeader = 2
+
+    /// What to do with the mouse jiggler, which moves the Computer's pointer one pixel now and then.
+    enum Jiggler: UInt8, Sendable {
+        case off = 0x00
+        case on = 0x01
+        /// Changes nothing: the Result says whether it's on.
+        case ask = 0x02
+    }
 
     /// What the dongle says became of a Send: the Result's code.
     enum Code: Equatable, Sendable {
@@ -101,6 +111,19 @@ enum Dongle {
 
     /// Ends Send `id`, received or typing.
     static func stop(id: UInt8) -> Data { Data([0x03, id]) }
+
+    /// Turns the mouse jiggler on or off, or asks whether it's on.
+    static func jiggler(id: UInt8, _ ask: Jiggler, token: Data) throws -> Data {
+        guard token.count == 16 else { throw Failure.noToken }
+        return Data([0x04, id, ask.rawValue]) + token
+    }
+
+    /// Whether the jiggler is on, from a Jiggler's Result; nil when the Result doesn't say.
+    static func jigglerIsOn(_ data: Data) -> Bool? {
+        let bytes = [UInt8](data)
+        guard bytes.count == 3, bytes[1] == 0x00 else { return nil }
+        return bytes[2] == 0x01
+    }
 
     /// The 16 raw bytes a Begin carries, from the Token's 32 hex digits; nil for anything else.
     static func token(hex: String) -> Data? {

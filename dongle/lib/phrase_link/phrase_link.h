@@ -5,8 +5,10 @@
 //   Begin  01 id flags lenLo lenHi token[16] text...   flags bit 0: Send Enter
 //   Data   02 id text...                               appended in order until len bytes are in
 //   Stop   03 id                                       cancels Send id, received or typing
+//   Jiggler 04 id ask token[16]                        mouse jiggler; ask: 00 off, 01 on, 02 only ask
 //
-//   Result (notify)  id code detail...                  detail: the refused character, UTF-8
+//   Result (notify)  id code detail...                  detail: the refused character, UTF-8; for a
+//                                                       Jiggler with code 00, 01 if it's on now or 00
 //
 // A Begin carries as much text as fits after its header, so a short Phrase is one write. Each
 // frame must fit one write: ATT_MTU - 3 bytes (iOS gives 182). The id is the phone's, to match a
@@ -39,17 +41,22 @@ enum class Code : uint8_t {
     TooLong = 0x07,
 };
 
+// What a Jiggler frame wants of the mouse jiggler.
+enum class Jiggler : uint8_t { Off = 0x00, On = 0x01, Ask = 0x02 };
+
 struct Event {
     enum class Kind {
         None,   // a frame of a Send still coming in, or nothing to act on
         Ready,  // the Send is in: type text() (until the next feed)
         Done,   // the Send ended here, not typed: notify code
         Stop,   // a Stop for a Send that isn't coming in: cancel it if it's typing
+        Jiggler,  // do what jiggler says, and notify jigglerResult
     };
     Kind kind = Kind::None;
     uint8_t id = 0;
     bool enter = false;
     Code code = Code::Typed;  // Done: why the Send ended here
+    phrase_link::Jiggler jiggler = phrase_link::Jiggler::Ask;
 };
 
 // Puts a Send together from its frames. Not thread-safe: one task feeds it.
@@ -78,6 +85,9 @@ std::vector<std::vector<uint8_t>> frames(uint8_t id, const std::string& text, bo
 
 // The Result notify for Send id.
 std::vector<uint8_t> result(uint8_t id, Code code, const std::string& detail);
+
+// The Result notify for Jiggler frame id: whether the jiggler is on now.
+std::vector<uint8_t> jigglerResult(uint8_t id, bool on);
 
 // Compares in constant time, so a wrong Token's timing doesn't say how much of it was right.
 bool sameToken(const uint8_t* given, const Token& want);

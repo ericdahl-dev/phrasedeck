@@ -10,13 +10,16 @@ final class StubDongle: DongleLink {
     let probe: StubHelper.Probe
     let slow = ProcessInfo.processInfo.arguments.contains("-uiTestingStubSlowDongle")
 
+    /// The mouse jiggler, which outlives a channel as it does on the dongle.
+    private var jigglerOn = false
+
     init(probe: StubHelper.Probe) { self.probe = probe }
 
     func scan() -> AsyncThrowingStream<[FoundDongle], any Error> {
         AsyncThrowingStream { $0.yield([FoundDongle(id: Self.id, name: Dongle.name)]) }
     }
 
-    func open(_ dongle: UUID) async throws -> any DongleChannel { Channel(probe: probe, slow: slow) }
+    func open(_ dongle: UUID) async throws -> any DongleChannel { Channel(dongle: self) }
 
     @MainActor
     final class Channel: DongleChannel {
@@ -24,13 +27,11 @@ final class StubDongle: DongleLink {
         let tokenText = Data(String(repeating: "5f", count: 16).utf8)
         let results: AsyncThrowingStream<Data, any Error>
         private let notify: AsyncThrowingStream<Data, any Error>.Continuation
-        private let probe: StubHelper.Probe
-        private let slow: Bool
+        private let dongle: StubDongle
 
-        init(probe: StubHelper.Probe, slow: Bool) {
+        init(dongle: StubDongle) {
             (results, notify) = AsyncThrowingStream.makeStream()
-            self.probe = probe
-            self.slow = slow
+            self.dongle = dongle
         }
 
         func write(_ frame: Data) async throws {
@@ -38,10 +39,13 @@ final class StubDongle: DongleLink {
             guard bytes.count >= 2 else { return }
             switch bytes[0] {
             case 0x01:
-                probe.sendCount += 1
-                if !slow { notify.yield(Data([bytes[1], 0x00])) }
+                dongle.probe.sendCount += 1
+                if !dongle.slow { notify.yield(Data([bytes[1], 0x00])) }
             case 0x03:
                 notify.yield(Data([bytes[1], 0x01]))
+            case 0x04 where bytes.count > 2:
+                if bytes[2] < 2 { dongle.jigglerOn = bytes[2] == 1 }
+                notify.yield(Data([bytes[1], 0x00, dongle.jigglerOn ? 1 : 0]))
             default:
                 break
             }

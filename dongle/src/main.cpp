@@ -1,7 +1,9 @@
 // Phrasedeck USB dongle spike (#198). Tasks:
-//   NimBLE host  Send writes -> phrase_link::Receiver -> a job for the typing task; Stop
+//   NimBLE host  Send writes -> phrase_link::Receiver -> a job for the typing task; Stop;
+//                the mouse jiggler's switch
 //   typing       one Send at a time on the USB keyboard, then its Result notify and the speed log
-//   loop         BOOT long press, serial commands (heap, speed, interval, status, forget)
+//   loop         BOOT long press, the mouse jiggler, serial commands (heap, speed, interval,
+//                jiggler, status, forget)
 #include <Arduino.h>
 #include <Preferences.h>
 #include <esp_heap_caps.h>
@@ -11,6 +13,7 @@
 
 #include "ble_link.h"
 #include "dongle_trust.h"
+#include "mouse_jiggler.h"
 #include "phrase_link.h"
 #include "usb_keyboard.h"
 #include "usb_typing.h"
@@ -33,6 +36,7 @@ Job g_job;
 std::atomic<bool> g_typing{false};
 std::atomic<bool> g_stop{false};
 std::atomic<uint32_t> g_interval{usb_typing::kDefaultKeyIntervalMs};
+std::atomic<bool> g_jigglerOn{false};
 TaskHandle_t g_typingTask = nullptr;
 
 phrase_link::Receiver g_receiver;  // host task only
@@ -58,6 +62,13 @@ bool startJob(const std::string& text, uint8_t id, bool enter, bool fromPhone) {
     return true;
 }
 
+// Turns the mouse jiggler on or off. If it can't be saved it stays as it was.
+void setJiggler(bool on) {
+    if (g_jigglerOn.load() == on) return;
+    if (ble_link::saveJiggler(on)) g_jigglerOn.store(on);
+    Serial.printf("mouse jiggler: %s\n", g_jigglerOn.load() ? "on" : "off");
+}
+
 // NimBLE host task: one write from the phone.
 void onSendWrite(const uint8_t* data, size_t len, const phrase_link::Token& token) {
     const phrase_link::Event e = g_receiver.feed(data, len, token);
@@ -74,6 +85,10 @@ void onSendWrite(const uint8_t* data, size_t len, const phrase_link::Token& toke
             return;
         case phrase_link::Event::Kind::Stop:
             if (g_typing.load() && g_job.fromPhone && g_job.id == e.id) g_stop.store(true);
+            return;
+        case phrase_link::Event::Kind::Jiggler:
+            if (e.jiggler != phrase_link::Jiggler::Ask) setJiggler(e.jiggler == phrase_link::Jiggler::On);
+            ble_link::notify(phrase_link::jigglerResult(e.id, g_jigglerOn.load()));
             return;
     }
 }
@@ -112,9 +127,9 @@ void saveInterval(uint32_t ms) {
 
 void status() {
     usb_keyboard::Port usb;
-    Serial.printf("status: usb %s, phone %s, key interval %u ms, %s\n", usb.ready() ? "ready" : "not ready",
+    Serial.printf("status: usb %s, phone %s, key interval %u ms, mouse jiggler %s, %s\n", usb.ready() ? "ready" : "not ready",
                   ble_link::phoneConnected() ? "connected" : ble_link::hasPhone() ? "bonded, not connected" : "none yet",
-                  unsigned(g_interval.load()), g_typing.load() ? "typing" : "idle");
+                  unsigned(g_interval.load()), g_jigglerOn.load() ? "on" : "off", g_typing.load() ? "typing" : "idle");
 }
 
 // The serial `forget` and the BOOT long press: the same forget, with the same wait for BOOT.
@@ -133,6 +148,8 @@ void command(const String& line) {
         g_stop.store(true);
     } else if (line == "forget") {
         forgetPhone("forget");
+    } else if (line == "jiggler on" || line == "jiggler off") {
+        setJiggler(line == "jiggler on");
     } else if (line.startsWith("interval ")) {
         const long ms = line.substring(9).toInt();
         if (ms < 0 || ms > 100) {
@@ -149,12 +166,13 @@ void command(const String& line) {
         delay(5000);
         if (!startJob(usb_typing::speedPhrase(size_t(n)), 0, false, false)) Serial.println("speed: busy");
     } else if (line.length() > 0) {
-        Serial.println("commands: heap, status, speed [n], interval <ms>, stop, forget");
+        Serial.println("commands: heap, status, speed [n], interval <ms>, jiggler on|off, stop, forget");
     }
 }
 
 String g_line;
 dongle_trust::Hold g_hold(kResetHoldMs);
+mouse_jiggler::Jiggler g_jiggler;  // loop task only
 
 }  // namespace
 
@@ -163,6 +181,7 @@ void setup() {
     g_job.text.reserve(phrase_link::kMaxPhrase);
     usb_keyboard::start();  // USB itself is up already: the core starts it for CDC on boot
     loadInterval();
+    g_jigglerOn.store(ble_link::loadJiggler());
     if (xTaskCreate(typingTask, "typing", kTypingStack, nullptr, 5, &g_typingTask) != pdPASS) {
         Serial.println("couldn't start the typing task");
         return;  // no typing: don't take Sends
@@ -176,6 +195,8 @@ void loop() {
     if (g_hold.update(digitalRead(kBootPin) == LOW, millis())) {
         forgetPhone("BOOT held 5 s");
     }
+    usb_keyboard::Port usb;
+    g_jiggler.poll(g_jigglerOn.load(), usb.ready() && !g_typing.load(), millis(), usb_keyboard::moveMouse);
     while (Serial.available() > 0) {
         const char c = char(Serial.read());
         if (c == '\n' || c == '\r') {

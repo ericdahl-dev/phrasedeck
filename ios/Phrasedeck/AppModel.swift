@@ -59,6 +59,8 @@ final class AppModel {
 
     private(set) var statuses: [UUID: Status] = [:]
     private(set) var statusRoutes: [UUID: RouteKind] = [:]
+    /// Whether each dongle's mouse jiggler is on, as the dongle last said.
+    private var jigglers: [UUID: Bool] = [:]
     /// Computers already asked for /info this run.
     private var infoAsked: Set<UUID> = []
     private(set) var feedback: Feedback?
@@ -186,6 +188,36 @@ final class AppModel {
         }
     }
 
+    // MARK: mouse jiggler
+
+    /// Whether the dongle's mouse jiggler is on; nil until the dongle has said, or when its
+    /// firmware has none.
+    func jiggler(of helper: Helper) -> Bool? { jigglers[helper.id] }
+
+    /// Asks the dongle whether its mouse jiggler is on. If it can't say, what it last said stands.
+    func refreshJiggler(of helper: Helper) async {
+        guard let dongle = helper.dongle else { return }
+        if let on = try? await computers.dongles.jiggler(.ask, of: dongle, token: computers.token(for: helper)) {
+            jigglers[helper.id] = on
+        }
+    }
+
+    /// Turns the dongle's mouse jiggler on or off; the dongle keeps it that way by itself.
+    /// Returns a message if it couldn't, or nil on success.
+    func setJiggler(_ on: Bool, of helper: Helper) async -> String? {
+        guard let dongle = helper.dongle else { return nil }
+        let before = jigglers[helper.id]
+        jigglers[helper.id] = on  // the switch moves at once, and back if the dongle doesn't follow
+        do {
+            let now = try await computers.dongles.jiggler(on ? .on : .off, of: dongle, token: computers.token(for: helper))
+            jigglers[helper.id] = now
+            return now == on ? nil : Outcome.jigglerNotSaved(on: helper)
+        } catch {
+            jigglers[helper.id] = before
+            return Outcome.jiggler(error as? Dongle.Failure ?? .lost, on: helper)
+        }
+    }
+
     // MARK: home network (#11)
 
     func setNearby(_ services: [NearbyService]) { computers.setNearby(services) }
@@ -301,6 +333,7 @@ final class AppModel {
         }
         statuses[helper.id] = nil
         statusRoutes[helper.id] = nil
+        jigglers[helper.id] = nil
         return nil
     }
 

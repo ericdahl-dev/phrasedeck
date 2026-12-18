@@ -25,6 +25,7 @@ struct ComputersView: View {
                             } else if helper.port != Helper.defaultPort {
                                 Text("port \(helper.port)").font(.caption).foregroundStyle(.secondary)
                             }
+                            if helper.dongle != nil { JigglerToggle(helper: helper) }
                         }
                     }
                 }
@@ -63,6 +64,40 @@ struct ComputersView: View {
         case .reachable: "USB dongle, connected"
         case .unreachable: "USB dongle, not in range"
         default: "USB dongle"
+        }
+    }
+}
+
+/// A dongle's mouse jiggler switch, shown once the dongle has said whether it's on. The dongle
+/// keeps the setting, so it goes on without the phone.
+private struct JigglerToggle: View {
+    let helper: Helper
+
+    @Environment(AppModel.self) private var model
+    @State private var changing = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if let on = model.jiggler(of: helper) {
+                Toggle(isOn: Binding(get: { on }, set: change)) {
+                    Text("Mouse jiggler")
+                    Text("Moves the pointer one pixel now and then, so the computer doesn't go idle.")
+                }
+                .disabled(changing || model.status(of: helper) == .unreachable)
+                .accessibilityIdentifier("computers.jiggler")
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+        }
+        // Again when the dongle comes into range.
+        .task(id: model.status(of: helper)) { await model.refreshJiggler(of: helper) }
+    }
+
+    private func change(to on: Bool) {
+        changing = true
+        Task {
+            error = await model.setJiggler(on, of: helper)
+            changing = false
         }
     }
 }

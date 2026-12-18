@@ -74,6 +74,10 @@ _Avoid_: BLE, wireless, connection, transport
 A Phrasedeck USB dongle: a small board plugged into a Computer, which the Computer sees as an ordinary USB keyboard. The phone sends it Phrases over the Bluetooth route, and it types them, so that Computer needs no Helper. It takes one phone at a time.
 _Avoid_: stick, adapter, receiver, device (that's what pairs with a Helper)
 
+**Mouse jiggler**:
+A Dongle setting, off by default, turned on and off from the phone: the Dongle moves its Computer's pointer by one pixel now and then, so the Computer doesn't go idle. It works on its own, with the phone away.
+_Avoid_: keep-awake, caffeine
+
 **Pin**:
 The Computer's identity, which the phone remembers from pairing. On the Home network route, a Computer that doesn't match its Pin isn't trusted, and nothing is sent.
 _Avoid_: fingerprint, certificate, key, hash

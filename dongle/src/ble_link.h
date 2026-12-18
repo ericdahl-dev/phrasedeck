@@ -25,6 +25,11 @@ bool start(OnWrite onWrite);
 // Notifies the phone of a Send's Result. False if no phone is connected (the Result is lost).
 bool notify(const std::vector<uint8_t>& result);
 
+// The mouse jiggler's setting. It's kept with the phone, so it survives a restart, and forgetting
+// the phone turns it off: nobody else could. False if it couldn't be saved.
+bool saveJiggler(bool on);
+bool loadJiggler();
+
 // For the status log.
 bool hasPhone();
 bool phoneConnected();

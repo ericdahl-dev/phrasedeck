@@ -14,6 +14,10 @@ final class FakeDongleLink: DongleLink {
     var answer: (UInt8) -> [Data] = { [Data([$0, 0x00])] }
     /// What it notifies for a Stop.
     var stopAnswer: (UInt8) -> [Data] = { [Data([$0, 0x01])] }
+    /// Whether the mouse jiggler is on.
+    var jigglerOn = false
+    /// What it notifies for a Jiggler frame, instead of whether it's on.
+    var jigglerAnswer: ((UInt8) -> [Data])?
     /// The write at this index fails with the error.
     var failWrite: (index: Int, error: Dongle.Failure)?
     /// The link drops right after the write at this index.
@@ -95,6 +99,11 @@ final class FakeDongleChannel: DongleChannel {
             received = bytes.count - 21
         case 0x02: received += bytes.count - 2
         case 0x03: link.stopAnswer(bytes[1]).forEach { notify.yield($0) }
+        case 0x04:
+            if bytes[2] < 2 { link.jigglerOn = bytes[2] == 1 }
+            let answer = link.jigglerAnswer?(bytes[1]) ?? [Data([bytes[1], 0x00, link.jigglerOn ? 1 : 0])]
+            answer.forEach { notify.yield($0) }
+            return
         default: break
         }
         if drop { notify.finish(throwing: Dongle.Failure.lost); return }
@@ -385,5 +394,42 @@ struct DongleSenderTests {
 
         var iterator = sender().scan().makeAsyncIterator()
         #expect(try await iterator.next() == [found])
+    }
+
+    // MARK: mouse jiggler
+
+    @Test func theJigglerTurnsOnAndOffAndAnswersWhenAsked() async throws {
+        let sender = sender()
+
+        #expect(try await sender.jiggler(.on, of: dongle, token: token))
+        #expect(try await sender.jiggler(.ask, of: dongle, token: token))
+        #expect(try await !sender.jiggler(.off, of: dongle, token: token))
+
+        #expect(link.writes.map { $0[2] } == [0x01, 0x02, 0x00])
+        #expect(!sender.isSending)
+    }
+
+    /// Firmware from before the jiggler can't read its frame.
+    @Test func olderFirmwareAnswersABadFrame() async {
+        link.jigglerAnswer = { [Data([$0, 0x06])] }
+
+        await #expect(throws: Dongle.Failure.result(.badFrame)) {
+            try await sender().jiggler(.on, of: dongle, token: token)
+        }
+    }
+
+    /// It would take the Send's Results: while one types it's busy, and the link is left alone.
+    @Test func theJigglerWaitsForASend() async throws {
+        link.answer = { _ in [] }
+        let sender = DongleSender(link: link, resultTimeout: { _ in .seconds(10) })
+        let send = Task { try await sender.send("hi", enter: false, to: dongle, token: token) }
+        try #require(await link.waitForBegin())
+
+        await #expect(throws: Dongle.Failure.result(.busy)) {
+            try await sender.jiggler(.on, of: dongle, token: token)
+        }
+        #expect(link.opened == 1)
+        await sender.stop()
+        _ = try? await send.value
     }
 }

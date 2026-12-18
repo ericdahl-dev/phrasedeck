@@ -5,9 +5,10 @@
 namespace phrase_link {
 
 namespace {
-constexpr uint8_t kBegin = 0x01, kData = 0x02, kStop = 0x03;
+constexpr uint8_t kBegin = 0x01, kData = 0x02, kStop = 0x03, kJiggler = 0x04;
 constexpr size_t kBeginHeader = 5 + 16;  // op, id, flags, length (2), Token
 constexpr size_t kDataHeader = 2;        // op, id
+constexpr size_t kJigglerFrame = 3 + 16;  // op, id, ask, Token
 
 Event event(Event::Kind kind, uint8_t id, Code code = Code::Typed) {
     Event e;
@@ -44,6 +45,13 @@ Event Receiver::feed(const uint8_t* data, size_t len, const Token& token) {
         length_ = length;
         receiving_ = true;
         return append(data + kBeginHeader, len - kBeginHeader);
+    }
+    if (op == kJiggler) {  // not part of a Send: one coming in goes on
+        if (len != kJigglerFrame || data[2] > uint8_t(Jiggler::Ask)) return event(Event::Kind::Done, id, Code::BadFrame);
+        if (!sameToken(data + 3, token)) return event(Event::Kind::Done, id, Code::BadToken);
+        Event e = event(Event::Kind::Jiggler, id);
+        e.jiggler = Jiggler(data[2]);
+        return e;
     }
     if (op == kData && current) return append(data + kDataHeader, len - kDataHeader);
     if (op == kStop && len == 2) {
@@ -91,6 +99,10 @@ std::vector<uint8_t> result(uint8_t id, Code code, const std::string& detail) {
     std::vector<uint8_t> out = {id, static_cast<uint8_t>(code)};
     out.insert(out.end(), detail.begin(), detail.end());
     return out;
+}
+
+std::vector<uint8_t> jigglerResult(uint8_t id, bool on) {
+    return {id, static_cast<uint8_t>(Code::Typed), uint8_t(on ? 1 : 0)};
 }
 
 }  // namespace phrase_link

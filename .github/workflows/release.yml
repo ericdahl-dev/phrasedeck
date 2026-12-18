@@ -26,7 +26,7 @@ concurrency:
 jobs:
   testflight:
     if: github.repository == 'ericdahl-dev/phrasedeck'
-    runs-on: macos-latest
+    runs-on: xcode-27  # macos-latest has no Xcode 27
     timeout-minutes: 45
     defaults:
       run:
@@ -38,6 +38,9 @@ jobs:
       BUNDLE_ID: dev.ericdahl.phrasedeck
       PROFILE_NAME: Phrasedeck CI App Store
       PROFILE_TYPE: IOS_APP_STORE
+      # The Xcode Eric builds with, not the runner's default: v0.5.0 built on his Mac and crashed the
+      # compiler here. If the runner drops this version, "Show toolchain" fails; name a newer one.
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:

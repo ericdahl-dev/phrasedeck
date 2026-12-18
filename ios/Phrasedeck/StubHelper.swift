@@ -49,6 +49,9 @@ final class StubHelper {
             try? computers.add(mac)
             computers.selectedID = mac.id
         }
-        return AppModel(computers: computers, device: "UI test")
+        // Firmware 2 for the stub dongle, which runs 1.
+        let firmware = Data([0xE9]) + Data(count: 5000) + Data("phrasedeck-dongle-firmware=2;".utf8)
+        return AppModel(computers: computers, device: "UI test", dongleFirmware: Dongle.Firmware(image: firmware),
+                        restartWait: .milliseconds(200))
     }
 }

@@ -18,6 +18,18 @@ final class FakeDongleLink: DongleLink {
     var jigglerOn = false
     /// What it notifies for a Jiggler frame, instead of whether it's on.
     var jigglerAnswer: ((UInt8) -> [Data])?
+    /// The firmware that runs; nil answers as firmware from before updates did.
+    var firmware: Int? = 1
+    /// The firmware that runs once an image is in, as after the dongle's restart.
+    var firmwareAfterUpdate: Int? = 2
+    /// What it notifies for an update's Begin and for its last byte, instead of 00.
+    var updateBeginAnswer: ((UInt8) -> [Data])?
+    var updateEndAnswer: ((UInt8) -> [Data])?
+    /// What it notifies after the first Image frame: the update ended early.
+    var updateFirstFrameAnswer: ((UInt8) -> [Data])?
+    /// The image bytes that came in.
+    fileprivate(set) var image = Data()
+    fileprivate var imageSize = 0
     /// The write at this index fails with the error.
     var failWrite: (index: Int, error: Dongle.Failure)?
     /// The link drops right after the write at this index.
@@ -103,6 +115,26 @@ final class FakeDongleChannel: DongleChannel {
             if bytes[2] < 2 { link.jigglerOn = bytes[2] == 1 }
             let answer = link.jigglerAnswer?(bytes[1]) ?? [Data([bytes[1], 0x00, link.jigglerOn ? 1 : 0])]
             answer.forEach { notify.yield($0) }
+            return
+        case 0x05:
+            guard let firmware = link.firmware else { notify.yield(Data([bytes[1], 0x06])); return }
+            if bytes[2] == 0 {
+                notify.yield(Data([bytes[1], 0x00, UInt8(firmware & 0xFF), UInt8(firmware >> 8)]))
+            } else {
+                link.image = Data()
+                link.imageSize = bytes[19...22].reversed().reduce(0) { $0 << 8 | Int($1) }
+                (link.updateBeginAnswer?(bytes[1]) ?? [Data([bytes[1], 0x00])]).forEach { notify.yield($0) }
+            }
+            return
+        case 0x06:
+            await Task.yield()  // a real write waits for its response, so a Result can come in
+            if link.image.isEmpty, let answer = link.updateFirstFrameAnswer { answer(bytes[1]).forEach { notify.yield($0) } }
+            link.image += frame.dropFirst(2)
+            if drop { notify.finish(throwing: Dongle.Failure.lost) }
+            if link.image.count == link.imageSize {
+                link.firmware = link.firmwareAfterUpdate
+                (link.updateEndAnswer?(bytes[1]) ?? [Data([bytes[1], 0x00])]).forEach { notify.yield($0) }
+            }
             return
         default: break
         }
@@ -431,5 +463,113 @@ struct DongleSenderTests {
         #expect(link.opened == 1)
         await sender.stop()
         _ = try? await send.value
+    }
+
+    // MARK: firmware updates
+
+    @Test func theDongleSaysWhichFirmwareRuns() async throws {
+        link.firmware = 0x0102
+
+        #expect(try await sender().firmwareVersion(of: dongle, token: token) == 0x0102)
+        #expect(link.writes == [Data([0x05, link.writes[0][1], 0x00]) + DongleFrameTests.token])
+    }
+
+    /// Firmware from before updates can't read the question: it has to be updated over USB.
+    @Test func firmwareFromBeforeUpdatesAnswersABadFrame() async {
+        link.firmware = nil
+
+        await #expect(throws: Dongle.Failure.result(.badFrame)) {
+            try await sender().firmwareVersion(of: dongle, token: token)
+        }
+    }
+
+    @Test func anUpdateSendsTheWholeImageInOrderAndReportsProgress() async throws {
+        let image = Data((0..<1000).map { UInt8($0 % 251) })
+        var progress: [Double] = []
+        let sender = sender()
+
+        try await sender.update(dongle, to: image, token: token) { progress.append($0) }
+
+        #expect(link.image == image)
+        #expect(link.writes.allSatisfy { $0.count <= 182 })
+        #expect(link.writes[0].suffix(4) == Data([0xE8, 0x03, 0x00, 0x00]))
+        #expect(progress == progress.sorted())
+        #expect(progress.last == 1)
+        #expect(!sender.isSending)
+    }
+
+    /// The dongle refused the Begin: none of the image goes out.
+    @Test func aRefusedUpdateSendsNoImage() async {
+        link.updateBeginAnswer = { [Data([$0, 0x05])] }
+
+        await #expect(throws: Dongle.Failure.result(.busy)) {
+            try await sender().update(dongle, to: Data(count: 1000), token: token) { _ in }
+        }
+        #expect(link.writes.count == 1)
+    }
+
+    /// The dongle couldn't write its flash: the rest of the image isn't sent.
+    @Test func anUpdateTheDongleEndsStopsThere() async {
+        link.updateFirstFrameAnswer = { [Data([$0, 0x08])] }
+
+        await #expect(throws: Dongle.Failure.result(.updateFailed)) {
+            try await sender().update(dongle, to: Data(count: 100_000), token: token) { _ in }
+        }
+        #expect(link.image.count < 100_000)
+    }
+
+    @Test func aDamagedImageIsRefusedAtTheEnd() async {
+        link.updateEndAnswer = { [Data([$0, 0x08])] }
+
+        await #expect(throws: Dongle.Failure.result(.updateFailed)) {
+            try await sender().update(dongle, to: Data(count: 1000), token: token) { _ in }
+        }
+    }
+
+    @Test func aLinkLostDuringAnUpdateEndsIt() async {
+        link.failWrite = (3, .lost)
+
+        await #expect(throws: Dongle.Failure.lost) {
+            try await sender().update(dongle, to: Data(count: 1000), token: token) { _ in }
+        }
+    }
+
+    /// With every byte in, a lost link may just be the restart: what runs afterward tells.
+    @Test func aLinkLostAfterTheLastByteIsNotAFailure() async throws {
+        link.dropAfterWrite = 1
+        link.updateEndAnswer = { _ in [] }
+
+        try await sender().update(dongle, to: Data(count: 100), token: token) { _ in }
+    }
+
+    @Test func nothingElseGoesOutDuringAnUpdate() async throws {
+        link.updateBeginAnswer = { _ in [] }
+        let sender = DongleSender(link: link, resultTimeout: { _ in .seconds(1) })
+        let update = Task { try await sender.update(dongle, to: Data(count: 100), token: token) { _ in } }
+        try #require(await link.waitForBegin())
+
+        await #expect(throws: Dongle.Failure.result(.busy)) {
+            try await sender.send("hi", enter: false, to: dongle, token: token)
+        }
+        update.cancel()
+        _ = try? await update.value
+    }
+}
+
+struct DongleFirmwareTests {
+    static func image(_ text: String) -> Data { Data([0xE9, 0x05]) + Data(count: 300) + Data(text.utf8) + Data(count: 50) }
+
+    @Test func theVersionComesFromTheImage() {
+        #expect(Dongle.Firmware(image: Self.image("phrasedeck-dongle-firmware=12;"))?.version == 12)
+    }
+
+    /// Another board's image, the panel's say, or a file cut short is never offered.
+    @Test(arguments: ["", "phrasedeck-dongle-firmware=;", "phrasedeck-dongle-firmware=x;", "phrasedeck-dongle-firmware=12"])
+    func anythingElseIsNoFirmware(text: String) {
+        #expect(Dongle.Firmware(image: Self.image(text)) == nil)
+    }
+
+    @Test func aFileThatIsNoAppImageIsNoFirmware() {
+        #expect(Dongle.Firmware(image: Data("phrasedeck-dongle-firmware=12;".utf8)) == nil)
     }
 }

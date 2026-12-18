@@ -82,4 +82,23 @@ final class DongleTests: XCTestCase {
         expectation(for: NSPredicate(format: "value == %@", "1"), evaluatedWith: jiggler)
         waitForExpectations(timeout: 10)
     }
+
+    /// Computers offers newer firmware for the dongle, and the offer goes once it's on.
+    @MainActor
+    func testUpdateTheDonglesFirmware() {
+        let app = launch()
+        addDongle(app)
+        app.buttons["helperPicker"].tap()
+        let computers = app.buttons["Computers…"]
+        XCTAssertTrue(computers.waitForExistence(timeout: 10))
+        computers.tap()
+
+        let update = app.buttons["computers.updateFirmware"]
+        XCTAssertTrue(update.waitForExistence(timeout: 10))
+        update.tap()
+
+        XCTAssertTrue(update.waitForNonExistence(timeout: 20))
+        XCTAssertTrue(app.switches["computers.jiggler"].exists)
+        XCTAssertFalse(app.staticTexts["computers.firmwareError"].exists)
+    }
 }

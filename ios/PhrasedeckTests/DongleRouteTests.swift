@@ -25,7 +25,11 @@ struct DongleRouteTests {
                          dongles: DongleSender(link: link, resultTimeout: { _ in .milliseconds(300) })) { _, _, _ in api }
     }
 
-    func model() -> AppModel { AppModel(computers: makeComputers(), device: "Eric's iPhone") }
+    func model() -> AppModel {
+        AppModel(computers: makeComputers(), device: "Eric's iPhone",
+                 dongleFirmware: Dongle.Firmware(image: DongleFirmwareTests.image("phrasedeck-dongle-firmware=2;")),
+                 restartWait: .milliseconds(1))
+    }
 
     /// A model with the dongle already added and selected.
     func modelWithDongle() async throws -> AppModel {
@@ -226,6 +230,71 @@ struct DongleRouteTests {
         await model.refreshJiggler(of: dongle)
 
         #expect(model.jiggler(of: dongle) == nil)
+    }
+
+    // MARK: firmware updates
+
+    @Test func anUpdateIsOfferedOnlyForOlderFirmware() async throws {
+        let model = try await modelWithDongle()
+        let dongle = try #require(model.selectedHelper)
+        #expect(!model.hasFirmwareUpdate(dongle))
+
+        await model.refreshFirmware(of: dongle)
+        #expect(model.hasFirmwareUpdate(dongle))
+
+        for version in [2, 3] {
+            link.firmware = version
+            await model.refreshFirmware(of: dongle)
+            #expect(!model.hasFirmwareUpdate(dongle))
+        }
+    }
+
+    /// It can't take an update over Bluetooth, so none is offered.
+    @Test func firmwareFromBeforeUpdatesIsOfferedNone() async throws {
+        let model = try await modelWithDongle()
+        let dongle = try #require(model.selectedHelper)
+        link.firmware = nil
+
+        await model.refreshFirmware(of: dongle)
+
+        #expect(!model.hasFirmwareUpdate(dongle))
+    }
+
+    @Test func anUpdateEndsOnceTheNewFirmwareAnswers() async throws {
+        let model = try await modelWithDongle()
+        let dongle = try #require(model.selectedHelper)
+        await model.refreshFirmware(of: dongle)
+
+        #expect(await model.updateFirmware(of: dongle) == nil)
+
+        #expect(!link.image.isEmpty)
+        #expect(!model.hasFirmwareUpdate(dongle))
+        #expect(model.firmwareProgress(of: dongle) == nil)
+    }
+
+    /// The new firmware didn't start, and the dongle went back to the old one.
+    @Test func anUpdateThatDidNotTakeSaysSoAndIsOfferedAgain() async throws {
+        let model = try await modelWithDongle()
+        let dongle = try #require(model.selectedHelper)
+        await model.refreshFirmware(of: dongle)
+        link.firmwareAfterUpdate = 1
+
+        let message = await model.updateFirmware(of: dongle)
+
+        #expect(message == "Phrasedeck dongle went back to its old firmware. Try the update again.")
+        #expect(model.hasFirmwareUpdate(dongle))
+    }
+
+    @Test func anUpdateThatFailsSaysNothingChanged() async throws {
+        let model = try await modelWithDongle()
+        let dongle = try #require(model.selectedHelper)
+        await model.refreshFirmware(of: dongle)
+        link.updateEndAnswer = { [Data([$0, 0x08])] }
+
+        let message = await model.updateFirmware(of: dongle)
+
+        #expect(message == "Not updated: Phrasedeck dongle couldn't save the new firmware. It still runs the old one.")
+        #expect(model.firmwareProgress(of: dongle) == nil)
     }
 
     @Test func removingADongleRemovesItsToken() async throws {

@@ -6,6 +6,7 @@
 //   Data   02 id text...                               appended in order until len bytes are in
 //   Stop   03 id                                       cancels Send id, received or typing
 //   Jiggler 04 id ask token[16]                        mouse jiggler; ask: 00 off, 01 on, 02 only ask
+//   05 and 06 are firmware updates: lib/firmware_update
 //
 //   Result (notify)  id code detail...                  detail: the refused character, UTF-8; for a
 //                                                       Jiggler with code 00, 01 if it's on now or 00
@@ -39,6 +40,7 @@ enum class Code : uint8_t {
     Busy = 0x05,        // another Send is typing
     BadFrame = 0x06,
     TooLong = 0x07,
+    UpdateFailed = 0x08,  // a firmware update couldn't be written, or the image is damaged
 };
 
 // What a Jiggler frame wants of the mouse jiggler.

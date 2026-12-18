@@ -29,6 +29,7 @@ if [ "${1:-}" = --no-upload ]; then
 fi
 
 echo "Phrasedeck build $BUILD_NUMBER"
+scripts/dongle_firmware.sh
 xcodegen generate
 rm -rf "$ARCHIVE"
 xcodebuild archive \

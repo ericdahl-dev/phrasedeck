@@ -113,6 +113,11 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.developer.icloud-services' "$RUNNER_TEMP/profile.plist" | grep -qE '^\*$|CloudKit' \
             || { echo "::error::The profile has no CloudKit. Turn on iCloud (CloudKit) for the App ID, then re-run."; exit 1; }
 
+      - uses: astral-sh/setup-uv@v6
+      # The app carries the dongle's firmware and offers it as an update over Bluetooth.
+      - name: Build the dongle firmware
+        run: scripts/dongle_firmware.sh
+
       - name: Generate the project
         run: |
           brew install xcodegen
@@ -129,6 +134,8 @@ jobs:
             OTHER_CODE_SIGN_FLAGS="--keychain $KEYCHAIN" \
             MARKETING_VERSION="$MARKETING_VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             2>&1 | tee "$RUNNER_TEMP/archive.log"
+          test -s "$RUNNER_TEMP/Phrasedeck.xcarchive/Products/Applications/Phrasedeck.app/DongleFirmware.bin" \
+            || { echo "::error::The app has no dongle firmware in it."; exit 1; }
           # For the log: the version, build and entitlements the archive was signed with.
           APP="$RUNNER_TEMP/Phrasedeck.xcarchive/Products/Applications/Phrasedeck.app"
           plutil -p "$APP/Info.plist" | grep -E 'CFBundleShortVersionString|CFBundleVersion'

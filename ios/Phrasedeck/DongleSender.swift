@@ -51,9 +51,10 @@ final class DongleSender {
     }
 
     private let link: any DongleLink
-    private let resultTimeout: (Int) -> Duration
+    let resultTimeout: (Int) -> Duration
     private var nextID: UInt8 = 1
-    /// True from a Send's start until its Outcome, and while the mouse jiggler is asked or changed.
+    /// True from a Send's start until its Outcome, and while the mouse jiggler or the firmware
+    /// is asked about or changed.
     private var busy = false
     /// The Send that Stop ends: its id and channel, once its Begin is out.
     private var current: (id: UInt8, channel: any DongleChannel)?
@@ -124,20 +125,28 @@ final class DongleSender {
     /// Turns the mouse jiggler on or off, or asks, and returns whether it's on now. It shares the
     /// Sends' Results, so it's busy while one types. Firmware without a jiggler answers `.badFrame`.
     func jiggler(_ ask: Dongle.Jiggler, of dongle: UUID, token: String?) async throws -> Bool {
+        try await alone(with: dongle, token: token) { channel, id, token in
+            let results = channel.results
+            try await channel.write(Dongle.jiggler(id: id, ask, token: token))
+            let (result, data) = try await Self.result(for: id, in: results, within: resultTimeout(0))
+            guard result.code == .typed else { throw Dongle.Failure.result(result.code) }
+            guard let on = Dongle.jigglerIsOn(data) else { throw Dongle.Failure.noResult }
+            return on
+        }
+    }
+
+    /// Runs something other than a Send on the dongle's link, with an id of its own. It's busy
+    /// while it runs, since its Results come the same way as a Send's.
+    func alone<T: Sendable>(with dongle: UUID, token: String?,
+                  _ body: @MainActor (any DongleChannel, UInt8, Data) async throws -> T) async throws -> T {
         guard !busy else { throw Dongle.Failure.result(.busy) }
         guard let token = token.flatMap(Dongle.token(hex:)) else { throw Dongle.Failure.noToken }
         busy = true
         defer { busy = false }
-
         let channel = try await link.open(dongle)
         let id = nextID
         nextID &+= 1
-        let results = channel.results
-        try await channel.write(Dongle.jiggler(id: id, ask, token: token))
-        let (result, data) = try await Self.result(for: id, in: results, within: resultTimeout(0))
-        guard result.code == .typed else { throw Dongle.Failure.result(result.code) }
-        guard let on = Dongle.jigglerIsOn(data) else { throw Dongle.Failure.noResult }
-        return on
+        return try await body(channel, id, token)
     }
 
     /// Bonds with the dongle (iOS asks for the passkey) and returns its Token as 32 hex digits.
@@ -163,7 +172,7 @@ final class DongleSender {
 
     /// The first Result for Send `id`, and its bytes; others are for earlier Sends. Lost when the link drops,
     /// no Result when it takes longer than `timeout`.
-    private static func result(for id: UInt8, in results: AsyncThrowingStream<Data, any Error>,
+    static func result(for id: UInt8, in results: AsyncThrowingStream<Data, any Error>,
                                within timeout: Duration) async throws -> (Dongle.Result, Data) {
         try await withThrowingTaskGroup(of: (Dongle.Result, Data)?.self) { group in
             group.addTask {

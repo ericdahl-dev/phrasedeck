@@ -20,7 +20,14 @@ namespace ble_link {
 // against. Must not block.
 using OnWrite = void (*)(const uint8_t* data, size_t len, const phrase_link::Token& token);
 
-bool start(OnWrite onWrite);
+// Called on the NimBLE host task when the phone's connection ends.
+using OnGone = void (*)();
+
+bool start(OnWrite onWrite, OnGone onGone);
+
+// Asks the phone for its shortest connection interval (15 ms on iOS), for a firmware update: each
+// write takes a round trip or two. It lasts until the phone disconnects.
+void hurry();
 
 // Notifies the phone of a Send's Result. False if no phone is connected (the Result is lost).
 bool notify(const std::vector<uint8_t>& result);

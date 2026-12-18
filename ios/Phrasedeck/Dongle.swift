@@ -9,6 +9,7 @@ import Foundation
 /// Data   02 id text...                               appended until len bytes are in
 /// Stop   03 id                                       cancels Send id
 /// Jiggler 04 id ask token[16]                        mouse jiggler; ask: 00 off, 01 on, 02 only ask
+/// Update, Image                                      firmware updates: `DongleFirmware.swift`
 /// Result id code [character]                          notified once per Send
 /// Result id 00 state                                  for a Jiggler: 01 if it's on now, 00 if off
 /// ```
@@ -54,6 +55,8 @@ enum Dongle {
         /// A frame that doesn't fit.
         case badFrame
         case tooLong
+        /// A firmware update couldn't be written, or the image is damaged.
+        case updateFailed
         /// A code this app doesn't know, from newer firmware.
         case unknown(UInt8)
     }
@@ -157,6 +160,7 @@ enum Dongle {
         case 0x05: .busy
         case 0x06: .badFrame
         case 0x07: .tooLong
+        case 0x08: .updateFailed
         case let other: .unknown(other)
         }
         return Result(id: bytes[0], code: code)

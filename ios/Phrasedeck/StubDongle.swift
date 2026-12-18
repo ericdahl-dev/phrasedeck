@@ -12,6 +12,9 @@ final class StubDongle: DongleLink {
 
     /// The mouse jiggler, which outlives a channel as it does on the dongle.
     private var jigglerOn = false
+    /// The firmware it runs; an update's last byte raises it.
+    private var firmware: UInt8 = 1
+    private var imageLeft = 0
 
     init(probe: StubHelper.Probe) { self.probe = probe }
 
@@ -46,6 +49,17 @@ final class StubDongle: DongleLink {
             case 0x04 where bytes.count > 2:
                 if bytes[2] < 2 { dongle.jigglerOn = bytes[2] == 1 }
                 notify.yield(Data([bytes[1], 0x00, dongle.jigglerOn ? 1 : 0]))
+            case 0x05 where bytes.count == 19:
+                notify.yield(Data([bytes[1], 0x00, dongle.firmware, 0x00]))
+            case 0x05 where bytes.count == 23:
+                dongle.imageLeft = Int(bytes[19]) | Int(bytes[20]) << 8
+                notify.yield(Data([bytes[1], 0x00]))
+            case 0x06:
+                dongle.imageLeft -= bytes.count - 2
+                if dongle.imageLeft == 0 {
+                    dongle.firmware += 1
+                    notify.yield(Data([bytes[1], 0x00]))
+                }
             default:
                 break
             }

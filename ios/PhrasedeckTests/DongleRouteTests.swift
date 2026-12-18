@@ -297,6 +297,18 @@ struct DongleRouteTests {
         #expect(model.firmwareProgress(of: dongle) == nil)
     }
 
+    /// The dongle drops an update that stops coming in, as when the app was away.
+    @Test func anUpdateThatWasInterruptedSaysHowToAvoidIt() async throws {
+        let model = try await modelWithDongle()
+        let dongle = try #require(model.selectedHelper)
+        await model.refreshFirmware(of: dongle)
+        link.updateEndAnswer = { [Data([$0, 0x06])] }
+
+        let message = await model.updateFirmware(of: dongle)
+
+        #expect(message == "Not updated: the update was interrupted. Keep phrasedeck open and try again. Phrasedeck dongle still runs the old firmware.")
+    }
+
     @Test func removingADongleRemovesItsToken() async throws {
         let model = try await modelWithDongle()
         let dongle = try #require(model.selectedHelper)

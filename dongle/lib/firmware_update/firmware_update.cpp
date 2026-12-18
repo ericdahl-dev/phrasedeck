@@ -43,7 +43,9 @@ bool Updater::phoneGone() {
     return was;
 }
 
-Event Updater::feed(const uint8_t* data, size_t len, const phrase_link::Token& token, bool idle) {
+bool Updater::stalled(uint32_t now) { return receiving_ && now - lastAt_ >= kStallMs && phoneGone(); }
+
+Event Updater::feed(const uint8_t* data, size_t len, const phrase_link::Token& token, bool idle, uint32_t now) {
     if (len < 2) return {};
     const uint8_t op = data[0], id = data[1];
     if (op == kUpdate) {
@@ -59,6 +61,7 @@ Event Updater::feed(const uint8_t* data, size_t len, const phrase_link::Token& t
         if (!slot_.begin(size)) return fail(id, Code::UpdateFailed);
         id_ = id;
         left_ = size;
+        lastAt_ = now;
         receiving_ = true;
         return event(Event::Kind::Started, id);
     }
@@ -77,6 +80,7 @@ Event Updater::feed(const uint8_t* data, size_t len, const phrase_link::Token& t
         return fail(id, Code::UpdateFailed);
     }
     left_ -= n;
+    lastAt_ = now;
     if (left_ > 0) return {};
     receiving_ = false;
     return event(Event::Kind::Complete, id);

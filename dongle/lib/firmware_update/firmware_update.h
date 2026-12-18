@@ -29,6 +29,8 @@ extern const char kMarker[];
 
 // How long new firmware waits for the phone before the dongle goes back to the old one.
 constexpr uint32_t kTrialMs = 5 * 60 * 1000;
+// How long an update may go without more of its image before the dongle drops it.
+constexpr uint32_t kStallMs = 30 * 1000;
 
 // Where the new image goes.
 class Slot {
@@ -59,10 +61,13 @@ class Updater {
     explicit Updater(Slot& slot) : slot_(slot) {}
     // Whether this write is the updater's: an update frame, or the Stop of the update coming in.
     bool takes(const uint8_t* data, size_t len) const;
-    // idle: nothing types, so an update may start.
-    Event feed(const uint8_t* data, size_t len, const phrase_link::Token& token, bool idle);
+    // idle: nothing types, so an update may start. now: millis().
+    Event feed(const uint8_t* data, size_t len, const phrase_link::Token& token, bool idle, uint32_t now);
     // The phone's link dropped. True if that ended an update.
     bool phoneGone();
+    // True if an update stopped coming in, which ends it: the app went to sleep, say, with the
+    // link still up.
+    bool stalled(uint32_t now);
     bool receiving() const { return receiving_; }
 
   private:
@@ -73,6 +78,7 @@ class Updater {
     bool receiving_ = false;
     uint8_t id_ = 0;
     size_t left_ = 0;
+    uint32_t lastAt_ = 0;  // when its Begin or last Image frame came
 };
 
 // New firmware's trial: it stays only if the phone reaches it in time, since firmware the phone
@@ -80,17 +86,23 @@ class Updater {
 class Trial {
   public:
     void start() { on_ = true; }
-    // The phone is here. True if that ended a trial: keep this firmware.
-    bool keep() {
-        const bool was = on_;
-        on_ = false;
-        return was;
+    // The phone reached this firmware and showed its Token.
+    void phoneHere() { here_ = true; }
+    // Whether to keep this firmware now. That's a flash write, which can fail: true once a second
+    // until end().
+    bool wantsKeeping(uint32_t now) {
+        if (!on_ || !here_ || (tried_ && now - triedAt_ < 1000)) return false;
+        tried_ = true;
+        triedAt_ = now;
+        return true;
     }
-    bool expired(uint32_t sinceBoot) const { return on_ && sinceBoot >= kTrialMs; }
-    bool on() const { return on_; }
+    // Kept, or not to be undone again.
+    void end() { on_ = false; }
+    bool expired(uint32_t sinceBoot) const { return on_ && !here_ && sinceBoot >= kTrialMs; }
 
   private:
-    bool on_ = false;
+    bool on_ = false, here_ = false, tried_ = false;
+    uint32_t triedAt_ = 0;
 };
 
 std::vector<uint8_t> versionResult(uint8_t id, uint16_t version);

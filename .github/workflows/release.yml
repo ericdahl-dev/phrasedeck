@@ -24,7 +24,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The app carries the dongle's firmware and offers it as an update over Bluetooth. It's built in a
+  # job of its own, so the packages PlatformIO downloads never run next to the signing secrets.
+  dongle-firmware:
+    if: github.repository == 'ericdahl-dev/phrasedeck'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: ios/scripts/dongle_firmware.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dongle-firmware
+          path: ios/Phrasedeck/DongleFirmware.bin
+          if-no-files-found: error
+
   testflight:
+    needs: dongle-firmware
     if: github.repository == 'ericdahl-dev/phrasedeck'
     runs-on: xcode-27  # macos-latest has no Xcode 27
     timeout-minutes: 45
@@ -116,10 +135,11 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.developer.icloud-services' "$RUNNER_TEMP/profile.plist" | grep -qE '^\*$|CloudKit' \
             || { echo "::error::The profile has no CloudKit. Turn on iCloud (CloudKit) for the App ID, then re-run."; exit 1; }
 
-      - uses: astral-sh/setup-uv@v6
-      # The app carries the dongle's firmware and offers it as an update over Bluetooth.
-      - name: Build the dongle firmware
-        run: scripts/dongle_firmware.sh
+      - name: Get the dongle firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: dongle-firmware
+          path: ios/Phrasedeck
 
       - name: Generate the project
         run: |

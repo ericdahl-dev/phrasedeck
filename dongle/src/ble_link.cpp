@@ -32,6 +32,7 @@ constexpr int kNone = -1;
 
 OnWrite g_onWrite = nullptr;
 OnGone g_onGone = nullptr;
+OnTick g_onTick = nullptr;
 BLEServer* g_server = nullptr;
 BLECharacteristic* g_result = nullptr;
 
@@ -268,14 +269,16 @@ void tick(ble_npl_event*) {
             ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
         }
     }
+    if (g_onTick != nullptr) g_onTick();
     ble_npl_callout_reset(&g_tick, ble_npl_time_ms_to_ticks32(1000));
 }
 
 }  // namespace
 
-bool start(OnWrite onWrite, OnGone onGone) {
+bool start(OnWrite onWrite, OnGone onGone, OnTick onTick) {
     g_onWrite = onWrite;
     g_onGone = onGone;
+    g_onTick = onTick;
     BLEDevice::setDeviceCallbacks(new DeviceCallbacks());
     if (!BLEDevice::init("Phrasedeck dongle")) return false;
     BLEDevice::setMTU(247);  // a 2000-character Phrase in about 9 writes, not 12 (iOS still caps at 185)

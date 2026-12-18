@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <USB.h>
 #include <USBHIDKeyboard.h>
+#include <USBHIDMouse.h>
 
 #include <atomic>
 
@@ -22,6 +23,9 @@ namespace {
 // state: its SendReport() says whether the host took the report.
 USBHIDKeyboard g_keyboard;
 USBHID g_hid(HID_ITF_PROTOCOL_KEYBOARD);
+// Adds the mouse's report descriptor to the same HID interface. It has to come after g_keyboard:
+// the core takes the interface's protocol from the first one made.
+USBHIDMouse g_mouse;
 
 std::atomic<unsigned> g_disconnects{0};
 
@@ -48,6 +52,14 @@ void start() {
     USB.onEvent(onUsbEvent);
     g_keyboard.begin();
     g_hid.begin();
+}
+
+bool moveMouse(int8_t dx) {
+    // In the boot protocol (a BIOS) reports have no ID, and this one would pass for a keyboard's.
+    if (tud_hid_get_protocol() == HID_PROTOCOL_BOOT) return false;
+    hid_mouse_report_t r{};
+    r.x = dx;
+    return g_hid.SendReport(HID_REPORT_ID_MOUSE, &r, sizeof r, 20);
 }
 
 bool Port::ready() { return tud_mounted() && !tud_suspended(); }

@@ -111,6 +111,26 @@ struct DongleFrameTests {
     }
 }
 
+/// The mouse jiggler's frame and its Result.
+struct DongleJigglerTests {
+    @Test(arguments: [(Dongle.Jiggler.off, UInt8(0)), (.on, 1), (.ask, 2)])
+    func aFrameCarriesWhatIsAskedAndTheToken(ask: Dongle.Jiggler, byte: UInt8) throws {
+        #expect(try Dongle.jiggler(id: 5, ask, token: DongleFrameTests.token)
+                == Data([0x04, 5, byte]) + DongleFrameTests.token)
+    }
+
+    @Test func aTokenThatIsNot16BytesIsRefused() {
+        #expect(throws: Dongle.Failure.noToken) { try Dongle.jiggler(id: 5, .on, token: Data()) }
+    }
+
+    @Test func theResultSaysWhetherItIsOn() {
+        #expect(Dongle.jigglerIsOn(Data([5, 0x00, 0x01])) == true)
+        #expect(Dongle.jigglerIsOn(Data([5, 0x00, 0x00])) == false)
+        #expect(Dongle.jigglerIsOn(Data([5, 0x00])) == nil)
+        #expect(Dongle.jigglerIsOn(Data([5, 0x06])) == nil)
+    }
+}
+
 struct DongleTokenTests {
     @Test func hexDigitsDecodeTo16Bytes() {
         #expect(Dongle.token(hex: DongleFrameTests.tokenHex) == DongleFrameTests.token)

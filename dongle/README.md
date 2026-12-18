@@ -1,6 +1,7 @@
 # Phrasedeck USB dongle (spike, #198)
 
-An ESP32-S3 SuperMini that the Computer sees as an ordinary wired USB keyboard. A phone that has
+An ESP32-S3 SuperMini that the Computer sees as an ordinary wired USB keyboard (and a mouse, for
+the [mouse jiggler](#mouse-jiggler)). A phone that has
 bonded with it writes a Phrase to its Bluetooth LE GATT service, and the dongle types it. No
 Helper, no Bluetooth on the Computer, no drivers.
 
@@ -23,6 +24,9 @@ accepts it, and what pairing should look like. The app route comes later.
   `main` runs the typing task and the serial commands.
 - `lib/phrase_link`: the GATT protocol: Send frames, chunking and Results.
 - `lib/dongle_trust`: the BOOT long press, the Token as text, and "one phone".
+- `lib/firmware_update`: the update protocol, the firmware's version, and the trial of new firmware.
+  `src/app_slot` is the flash behind it.
+- `lib/mouse_jiggler`: when the mouse jiggler moves the pointer, and which way.
 - `lib/usb_typing`: a Send on USB (Typed, Maybe typed, Not typed, Refused), the speed log line and
   the speed test's Phrase.
 - From `../firmware/lib`, used in place through `lib_extra_dirs`: `hid_keys` (the US key mapping,
@@ -47,6 +51,10 @@ Each write to Send is one frame (numbers little-endian):
 Begin  01 id flags lenLo lenHi token[16] text...   flags bit 0: Send Enter
 Data   02 id text...                               appended until len bytes are in
 Stop   03 id                                       cancels Send id
+Jiggler 04 id ask token[16]                        mouse jiggler; ask: 00 off, 01 on, 02 only ask
+Update 05 id 00 token[16]                          asks which firmware runs
+Update 05 id 01 token[16] size[4]                  starts a firmware update of size bytes
+Image  06 id bytes...                              appended until size bytes are in
 ```
 
 A Begin carries as much text as fits, so a short Phrase is one write. A frame must fit one write
@@ -63,7 +71,18 @@ Each Send gets one Result notify: `id code [character]`.
 | `04` | wrong Token | Not typed |
 | `05` | busy: another Send is typing | Not typed |
 | `06` | a frame that doesn't fit | Not typed |
-| `07` | longer than 8192 bytes | Not typed |
+| `07` | longer than 8192 bytes, or an image bigger than the app slot | Not typed |
+| `08` | a firmware update couldn't be written, or the image is damaged | Not updated |
+
+A Jiggler frame gets one Result too: `id 00 state`, where state is `01` if the mouse jiggler is on
+now and `00` if it's off, or `04` or `06` as above. Firmware from before the jiggler answers `06`.
+It's a frame on Send, not a characteristic of its own, because iOS keeps a bonded device's list of
+characteristics and might not see a new one.
+
+An Update that asks gets `id 00 versionLo versionHi`. One that starts an update gets `id 00` once the
+slot is open, and `id 00` again once the whole image is in and checked; the dongle then restarts. Any
+other code ends the update, and nothing changes. Stop cancels one that's coming in. Firmware from
+before updates answers `06`.
 
 Only the bonded phone's connection may write Send or read the Token. The Result goes only to it.
 
@@ -81,6 +100,46 @@ Only the bonded phone's connection may write Send or read the Token. The Result 
   command `forget` runs the same code. The restart waits for BOOT because BOOT is GPIO0, a
   strapping pin. Also forget the dongle in the iPhone's Settings > Bluetooth, or the phone keeps
   trying its old bond.
+
+## Firmware updates over Bluetooth
+
+The app carries the newest firmware and offers it in Computers, under the dongle, when the dongle
+runs an older version. The phone sends the whole image (about 700 KB) with the app open; nothing
+types meanwhile.
+
+- **Versions:** raise the number in `lib/firmware_update/firmware_version.h` with every firmware
+  change that ships, or the app won't offer it. `ios/scripts/dongle_firmware.sh` builds the image
+  into the app; the release workflow runs it. An app built without it offers no update.
+- **The first time is over USB:** firmware from before updates can't take one. Flash it once, below.
+- **A failed update changes nothing.** The image goes to the app slot that isn't running, and the
+  dongle starts it only once ESP-IDF has checked it (checksum, SHA-256 and chip). If the link drops,
+  start again.
+- **New firmware is on trial** until the phone reaches it and shows its Token. The app does that
+  right after an update. If the phone doesn't within 5 minutes, or the dongle restarts or is
+  unplugged first, the old firmware comes back. `status` says `(on trial)` meanwhile.
+- **Who can update it:** the bonded phone, with the Token, over the encrypted link, as for a Send.
+  Images aren't signed: whoever controls that phone, or can plug the dongle in and hold BOOT, can put
+  any firmware on it.
+- The phone, its Token, the jiggler setting and the key interval stay.
+
+Not checked on a device yet: an update from a phone, how long it takes, and the way back to the old
+firmware.
+
+## Mouse jiggler
+
+While it's on, the dongle moves the Computer's pointer one pixel right, and 45 s later one pixel
+back, and so on, so the Computer doesn't count as idle. It's off by default. Turn it on and off in the app, in
+Computers, under the dongle (shown while the dongle is in range), or with the serial commands
+`jiggler on` and `jiggler off`.
+
+- The dongle saves the setting, so it keeps going with the phone away and after a restart or a move
+  to another Computer. Forgetting the phone turns it off.
+- It holds off while a Phrase types, and while the Computer is asleep: it never wakes it.
+- The Computer sees a mouse next to the keyboard, on the same HID interface, whether the jiggler is
+  on or off.
+
+Not checked on a device yet: that typing still works with the mouse added, on each Computer, and
+that one pixel is enough to keep each from going idle.
 
 ## Flash it
 
@@ -100,7 +159,7 @@ pio device monitor                     # serial log and commands (115200; any ba
 - **Later flashes:** the firmware's CDC port resets into the bootloader when the uploader opens it
   at 1200 baud (`use_1200bps_touch`), so `-t upload` works without BOOT.
 - With the firmware running, the Computer sees "Phrasedeck dongle" by "Phrasedeck", USB vendor
-  0x303A (Espressif), product 0x1001: a keyboard and a serial port. 0x1001 is the Arduino core's
+  0x303A (Espressif), product 0x1001: a keyboard with a mouse, and a serial port. 0x1001 is the Arduino core's
   ID for every ESP32-S3 board (its `pins_arduino.h`), and also the ID of the ROM's "USB
   JTAG/serial debug unit", so `lsusb` shows the same `303a:1001` in the bootloader and in the
   firmware; the names and the interfaces tell them apart. A device allowlist that keys on IDs

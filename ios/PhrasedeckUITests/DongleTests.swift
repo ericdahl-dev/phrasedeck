@@ -63,4 +63,42 @@ final class DongleTests: XCTestCase {
         XCTAssertTrue(message.waitForExistence(timeout: 10))
         XCTAssertTrue(message.label.hasPrefix("Maybe typed"), message.label)
     }
+
+    /// Computers shows the dongle's mouse jiggler, off at first, and turns it on.
+    @MainActor
+    func testTurnOnTheMouseJiggler() {
+        let app = launch()
+        addDongle(app)
+        app.buttons["helperPicker"].tap()
+        let computers = app.buttons["Computers…"]
+        XCTAssertTrue(computers.waitForExistence(timeout: 10))
+        computers.tap()
+
+        let jiggler = app.switches["computers.jiggler"]
+        XCTAssertTrue(jiggler.waitForExistence(timeout: 10))
+        XCTAssertEqual(jiggler.value as? String, "0")
+        jiggler.switches.firstMatch.tap()
+
+        expectation(for: NSPredicate(format: "value == %@", "1"), evaluatedWith: jiggler)
+        waitForExpectations(timeout: 10)
+    }
+
+    /// Computers offers newer firmware for the dongle, and the offer goes once it's on.
+    @MainActor
+    func testUpdateTheDonglesFirmware() {
+        let app = launch()
+        addDongle(app)
+        app.buttons["helperPicker"].tap()
+        let computers = app.buttons["Computers…"]
+        XCTAssertTrue(computers.waitForExistence(timeout: 10))
+        computers.tap()
+
+        let update = app.buttons["computers.updateFirmware"]
+        XCTAssertTrue(update.waitForExistence(timeout: 10))
+        update.tap()
+
+        XCTAssertTrue(update.waitForNonExistence(timeout: 20))
+        XCTAssertTrue(app.switches["computers.jiggler"].exists)
+        XCTAssertFalse(app.staticTexts["computers.firmwareError"].exists)
+    }
 }

@@ -59,6 +59,16 @@ final class AppModel {
 
     private(set) var statuses: [UUID: Status] = [:]
     private(set) var statusRoutes: [UUID: RouteKind] = [:]
+    /// Whether each dongle's mouse jiggler is on, as the dongle last said.
+    private var jigglers: [UUID: Bool] = [:]
+    /// The firmware version each dongle runs, as it last said.
+    private var firmwares: [UUID: Int] = [:]
+    /// How much of a firmware update each dongle has, 0 to 1, while one runs.
+    private var updates: [UUID: Double] = [:]
+    /// The firmware this app carries for the dongle.
+    private let dongleFirmware: Dongle.Firmware?
+    /// The pause before each try to reach a dongle that restarts into new firmware.
+    private let restartWait: Duration
     /// Computers already asked for /info this run.
     private var infoAsked: Set<UUID> = []
     private(set) var feedback: Feedback?
@@ -74,9 +84,12 @@ final class AppModel {
 
     var selectedHelper: Helper? { computers.selected }
 
-    init(computers: Computers, device: String) {
+    init(computers: Computers, device: String, dongleFirmware: Dongle.Firmware? = .bundled,
+         restartWait: Duration = .seconds(2)) {
         self.computers = computers
         self.device = device
+        self.dongleFirmware = dongleFirmware
+        self.restartWait = restartWait
     }
 
     // MARK: sending
@@ -184,6 +197,79 @@ final class AppModel {
             // Best effort: the next status check asks again if this can't be saved.
             try? computers.learn(fp, lanPort: info.lanPort, for: helper.id)
         }
+    }
+
+    // MARK: mouse jiggler
+
+    /// Whether the dongle's mouse jiggler is on; nil until the dongle has said, or when its
+    /// firmware has none.
+    func jiggler(of helper: Helper) -> Bool? { jigglers[helper.id] }
+
+    /// Asks the dongle whether its mouse jiggler is on. If it can't say, what it last said stands.
+    func refreshJiggler(of helper: Helper) async {
+        guard let dongle = helper.dongle else { return }
+        if let on = try? await computers.dongles.jiggler(.ask, of: dongle, token: computers.token(for: helper)) {
+            jigglers[helper.id] = on
+        }
+    }
+
+    /// Turns the dongle's mouse jiggler on or off; the dongle keeps it that way by itself.
+    /// Returns a message if it couldn't, or nil on success.
+    func setJiggler(_ on: Bool, of helper: Helper) async -> String? {
+        guard let dongle = helper.dongle else { return nil }
+        let before = jigglers[helper.id]
+        jigglers[helper.id] = on  // the switch moves at once, and back if the dongle doesn't follow
+        do {
+            let now = try await computers.dongles.jiggler(on ? .on : .off, of: dongle, token: computers.token(for: helper))
+            jigglers[helper.id] = now
+            return now == on ? nil : Outcome.jigglerNotSaved(on: helper)
+        } catch {
+            jigglers[helper.id] = before
+            return Outcome.jiggler(error as? Dongle.Failure ?? .lost, on: helper)
+        }
+    }
+
+    // MARK: dongle firmware
+
+    /// Whether this app carries newer firmware than the dongle runs. False until the dongle has
+    /// said, or when its firmware is from before updates: that takes one update over USB.
+    func hasFirmwareUpdate(_ helper: Helper) -> Bool {
+        guard let dongleFirmware, let running = firmwares[helper.id] else { return false }
+        return dongleFirmware.version > running
+    }
+
+    /// How much of an update the dongle has, 0 to 1; nil when none runs.
+    func firmwareProgress(of helper: Helper) -> Double? { updates[helper.id] }
+
+    /// Asks the dongle which firmware it runs; that also tells new firmware the phone can reach it.
+    func refreshFirmware(of helper: Helper) async {
+        guard let dongle = helper.dongle, updates[helper.id] == nil else { return }
+        do {
+            firmwares[helper.id] = try await computers.dongles.firmwareVersion(of: dongle, token: computers.token(for: helper))
+        } catch Dongle.Failure.result(.badFrame) {
+            firmwares[helper.id] = nil
+        } catch {}  // what it last said stands
+    }
+
+    /// Puts this app's firmware on the dongle, and waits for it to restart and answer.
+    /// Returns a message if that didn't work out, or nil on success.
+    func updateFirmware(of helper: Helper) async -> String? {
+        guard let dongle = helper.dongle, let firmware = dongleFirmware, updates[helper.id] == nil else { return nil }
+        updates[helper.id] = 0
+        defer { updates[helper.id] = nil }
+        let token = computers.token(for: helper)
+        do {
+            try await computers.dongles.update(dongle, to: firmware.image, token: token) { updates[helper.id] = $0 }
+        } catch {
+            return Outcome.firmware(error as? Dongle.Failure ?? .lost, on: helper)
+        }
+        for _ in 0..<20 {
+            try? await Task.sleep(for: restartWait)
+            guard let running = try? await computers.dongles.firmwareVersion(of: dongle, token: token) else { continue }
+            firmwares[helper.id] = running
+            return running == firmware.version ? nil : Outcome.firmwareWentBack(on: helper)
+        }
+        return Outcome.firmwareSilent(on: helper)
     }
 
     // MARK: home network (#11)
@@ -301,6 +387,8 @@ final class AppModel {
         }
         statuses[helper.id] = nil
         statusRoutes[helper.id] = nil
+        jigglers[helper.id] = nil
+        firmwares[helper.id] = nil
         return nil
     }
 

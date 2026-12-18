@@ -128,6 +128,59 @@ void test_the_result_names_the_send_its_code_and_the_refused_character() {
     TEST_ASSERT_TRUE(want == refused);
 }
 
+static std::vector<uint8_t> jiggler(uint8_t id, uint8_t ask, const Token& token = kToken) {
+    std::vector<uint8_t> f = {0x04, id, ask};
+    f.insert(f.end(), token.begin(), token.end());
+    return f;
+}
+
+// The mouse jiggler: 00 turns it off, 01 on, 02 only asks.
+void test_a_jiggler_frame_turns_it_on_or_off_or_asks() {
+    Receiver r;
+    const phrase_link::Jiggler asks[] = {phrase_link::Jiggler::Off, phrase_link::Jiggler::On,
+                                         phrase_link::Jiggler::Ask};
+    for (uint8_t i = 0; i < 3; i++) {
+        const Event e = feed(r, jiggler(5, i));
+        TEST_ASSERT_EQUAL(int(Event::Kind::Jiggler), int(e.kind));
+        TEST_ASSERT_EQUAL_UINT8(5, e.id);
+        TEST_ASSERT_EQUAL(int(asks[i]), int(e.jiggler));
+    }
+}
+
+// It needs the Token, as a Send does, and is exactly op, id, ask and Token.
+void test_a_jiggler_frame_needs_the_token_and_its_exact_length() {
+    Receiver r;
+    Token wrong = kToken;
+    wrong[0] ^= 1;
+    expectDone(feed(r, jiggler(5, 1, wrong)), 5, phrase_link::Code::BadToken);
+    expectDone(feed(r, jiggler(5, 3)), 5, phrase_link::Code::BadFrame);
+    auto f = jiggler(5, 1);
+    f.pop_back();
+    expectDone(feed(r, f), 5, phrase_link::Code::BadFrame);
+    expectDone(feed(r, {0x04, 5}), 5, phrase_link::Code::BadFrame);
+    f = jiggler(5, 1);
+    f.push_back(0);
+    expectDone(feed(r, f), 5, phrase_link::Code::BadFrame);
+}
+
+// A jiggler frame between a Send's writes leaves the Send alone.
+void test_a_jiggler_frame_leaves_a_send_coming_in_alone() {
+    Receiver r;
+    const auto f = phrase_link::frames(8, std::string(300, 'x'), false, kToken, 182);
+    feed(r, f[0]);
+    feed(r, jiggler(9, 1));
+    const Event e = feed(r, f[1]);
+    TEST_ASSERT_EQUAL(int(Event::Kind::Ready), int(e.kind));
+    TEST_ASSERT_EQUAL(300, r.text().size());
+}
+
+// Its Result says whether the jiggler is on now.
+void test_the_jiggler_result_says_whether_its_on() {
+    const std::vector<uint8_t> on = {5, 0x00, 0x01}, off = {6, 0x00, 0x00};
+    TEST_ASSERT_TRUE(on == phrase_link::jigglerResult(5, true));
+    TEST_ASSERT_TRUE(off == phrase_link::jigglerResult(6, false));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_one_begin_write_with_the_phrase_inline_is_ready);
@@ -137,5 +190,9 @@ int main() {
     RUN_TEST(test_a_phrase_over_the_limit_is_refused_at_its_begin);
     RUN_TEST(test_stop_ends_a_send_still_coming_in_or_is_passed_on);
     RUN_TEST(test_the_result_names_the_send_its_code_and_the_refused_character);
+    RUN_TEST(test_a_jiggler_frame_turns_it_on_or_off_or_asks);
+    RUN_TEST(test_a_jiggler_frame_needs_the_token_and_its_exact_length);
+    RUN_TEST(test_a_jiggler_frame_leaves_a_send_coming_in_alone);
+    RUN_TEST(test_the_jiggler_result_says_whether_its_on);
     return UNITY_END();
 }

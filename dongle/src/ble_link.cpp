@@ -26,11 +26,12 @@ const char* const kService = "6b1d0000-5e2a-4c6e-9a51-2f1c8d7e4a10";
 const char* const kSendChar = "6b1d0001-5e2a-4c6e-9a51-2f1c8d7e4a10";
 const char* const kResultChar = "6b1d0002-5e2a-4c6e-9a51-2f1c8d7e4a10";
 const char* const kTokenChar = "6b1d0003-5e2a-4c6e-9a51-2f1c8d7e4a10";
-const char* const kStore = "dongle";  // NVS namespace: the phone's address and its Token
+const char* const kStore = "dongle";  // NVS namespace: the phone's address, its Token and the jiggler
 
 constexpr int kNone = -1;
 
 OnWrite g_onWrite = nullptr;
+OnGone g_onGone = nullptr;
 BLEServer* g_server = nullptr;
 BLECharacteristic* g_result = nullptr;
 
@@ -146,7 +147,10 @@ class ServerCallbacks : public BLEServerCallbacks {
     }
     void onDisconnect(BLEServer*, ble_gap_conn_desc* d) override {
         int expected = d->conn_handle;
-        if (g_trusted.compare_exchange_strong(expected, kNone)) Serial.println("ble: phone disconnected");
+        if (g_trusted.compare_exchange_strong(expected, kNone)) {
+            Serial.println("ble: phone disconnected");
+            if (g_onGone != nullptr) g_onGone();
+        }
         expected = d->conn_handle;
         g_pairing.compare_exchange_strong(expected, kNone);
         g_grace.erase(d->conn_handle);
@@ -269,8 +273,9 @@ void tick(ble_npl_event*) {
 
 }  // namespace
 
-bool start(OnWrite onWrite) {
+bool start(OnWrite onWrite, OnGone onGone) {
     g_onWrite = onWrite;
+    g_onGone = onGone;
     BLEDevice::setDeviceCallbacks(new DeviceCallbacks());
     if (!BLEDevice::init("Phrasedeck dongle")) return false;
     BLEDevice::setMTU(247);  // a 2000-character Phrase in about 9 writes, not 12 (iOS still caps at 185)
@@ -325,6 +330,31 @@ bool notify(const std::vector<uint8_t>& result) {
     os_mbuf* om = ble_hs_mbuf_from_flat(result.data(), result.size());
     if (om == nullptr) return false;
     return ble_gatts_notify_custom(static_cast<uint16_t>(handle), g_result->getHandle(), om) == 0;  // takes om
+}
+
+void hurry() {
+    const int handle = g_trusted.load();
+    if (handle == kNone) return;
+    ble_gap_upd_params p{};
+    p.itvl_min = p.itvl_max = 12;     // 15 ms, in units of 1.25 ms
+    p.supervision_timeout = 400;      // 4 s, in units of 10 ms
+    ble_gap_update_params(static_cast<uint16_t>(handle), &p);  // the phone may say no: only slower
+}
+
+bool saveJiggler(bool on) {
+    Preferences p;
+    if (!p.begin(kStore, false)) return false;
+    const bool ok = p.putBool("jiggler", on) == 1;
+    p.end();
+    return ok;
+}
+
+bool loadJiggler() {
+    Preferences p;
+    if (!p.begin(kStore, true)) return false;
+    const bool on = p.getBool("jiggler", false);
+    p.end();
+    return on;
 }
 
 bool hasPhone() { return g_hasPhoneFlag.load(); }

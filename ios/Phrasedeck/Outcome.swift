@@ -75,6 +75,7 @@ enum Outcome {
         case .busy: return (.red, "\(name) is busy. Tap again.")
         case .badFrame: return (.red, "\(name) couldn't read the Send (error 6).")
         case .tooLong: return (.red, "the Phrase is longer than \(Dongle.maxPhrase) bytes.")
+        case .updateFailed: return (.red, "\(name) couldn't save the new firmware.")
         case let .unknown(raw): return (.red, "\(name) failed (error \(raw)).")
         }
     }
@@ -92,6 +93,27 @@ enum Outcome {
             let why = reason(failure, named: name).1
             return why.prefix(1).uppercased() + why.dropFirst()
         }
+    }
+
+    /// The mouse jiggler couldn't be changed. Nothing types, so there's no "Not typed" to lead with.
+    static func jiggler(_ failure: Dongle.Failure, on computer: Helper) -> String {
+        if failure == .result(.badFrame) { return "\(computer.name)'s firmware has no mouse jiggler. Update it first." }
+        let why = reason(failure, named: computer.name).1
+        return why.prefix(1).uppercased() + why.dropFirst()
+    }
+    static func jigglerNotSaved(on computer: Helper) -> String {
+        "\(computer.name) couldn't save the change. Try again."
+    }
+
+    /// A firmware update that ended before the dongle took it: it runs what it ran.
+    static func firmware(_ failure: Dongle.Failure, on computer: Helper) -> String {
+        "Not updated: \(reason(failure, named: computer.name).1) It still runs the old one."
+    }
+    static func firmwareWentBack(on computer: Helper) -> String {
+        "\(computer.name) went back to its old firmware. Try the update again."
+    }
+    static func firmwareSilent(on computer: Helper) -> String {
+        "\(computer.name) hasn't answered since the update. Unplug it, plug it back in and stay near it. If the new firmware doesn't work, it goes back to the old one."
     }
 
     // Pairing problems the app finds before or after asking the helper.

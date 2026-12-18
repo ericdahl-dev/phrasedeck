@@ -1,7 +1,10 @@
 // Phrasedeck USB dongle spike (#198). Tasks:
-//   NimBLE host  Send writes -> phrase_link::Receiver -> a job for the typing task; Stop
+//   NimBLE host  Send writes -> phrase_link::Receiver -> a job for the typing task; Stop;
+//                the mouse jiggler's switch; a firmware update into the spare app slot
 //   typing       one Send at a time on the USB keyboard, then its Result notify and the speed log
-//   loop         BOOT long press, serial commands (heap, speed, interval, status, forget)
+//   loop         BOOT long press, the mouse jiggler, checking a new firmware image and restarting
+//                into it, keeping or undoing new firmware, serial commands (heap, speed, interval,
+//                jiggler, status, forget)
 #include <Arduino.h>
 #include <Preferences.h>
 #include <esp_heap_caps.h>
@@ -9,8 +12,11 @@
 #include <atomic>
 #include <string>
 
+#include "app_slot.h"
 #include "ble_link.h"
 #include "dongle_trust.h"
+#include "firmware_update.h"
+#include "mouse_jiggler.h"
 #include "phrase_link.h"
 #include "usb_keyboard.h"
 #include "usb_typing.h"
@@ -33,9 +39,17 @@ Job g_job;
 std::atomic<bool> g_typing{false};
 std::atomic<bool> g_stop{false};
 std::atomic<uint32_t> g_interval{usb_typing::kDefaultKeyIntervalMs};
+std::atomic<bool> g_jigglerOn{false};
 TaskHandle_t g_typingTask = nullptr;
 
 phrase_link::Receiver g_receiver;  // host task only
+
+// A firmware update holds g_typing from its Begin until it ends, so nothing types meanwhile. The
+// host task takes the image; once it's all in, the loop task checks it and restarts.
+app_slot::Spare g_spare;
+firmware_update::Updater g_updater(g_spare);  // host task only
+std::atomic<int> g_install{-1};               // the id of an update that's all in
+std::atomic<bool> g_phoneAsked{false};        // the phone reached this firmware, with its Token
 
 void logHeap(const char* when) {
     Serial.printf("heap (%s): internal free %u, largest %u, least since boot %u; psram free %u; typing stack left %u\n",
@@ -58,8 +72,70 @@ bool startJob(const std::string& text, uint8_t id, bool enter, bool fromPhone) {
     return true;
 }
 
+// Turns the mouse jiggler on or off. If it can't be saved it stays as it was.
+void setJiggler(bool on) {
+    if (g_jigglerOn.load() == on) return;
+    if (ble_link::saveJiggler(on)) g_jigglerOn.store(on);
+    Serial.printf("mouse jiggler: %s\n", g_jigglerOn.load() ? "on" : "off");
+}
+
+// NimBLE host task: one write of a firmware update.
+void onUpdateWrite(const uint8_t* data, size_t len, const phrase_link::Token& token) {
+    using firmware_update::Event;
+    bool holds = g_updater.receiving();
+    if (!holds) {
+        bool idle = false;
+        holds = g_typing.compare_exchange_strong(idle, true);
+    }
+    const Event e = g_updater.feed(data, len, token, holds);
+    switch (e.kind) {
+        case Event::Kind::None: return;
+        case Event::Kind::Ask:
+            g_phoneAsked.store(true);
+            ble_link::notify(firmware_update::versionResult(e.id, firmware_update::kVersion));
+            break;
+        case Event::Kind::Started:
+            Serial.println("firmware: an update is coming in");
+            ble_link::hurry();
+            ble_link::notify(phrase_link::result(e.id, phrase_link::Code::Typed, ""));
+            return;
+        case Event::Kind::Complete:
+            g_install.store(e.id);  // the loop task has g_typing now
+            return;
+        case Event::Kind::Failed:
+            Serial.printf("firmware: no update, code %u\n", unsigned(e.code));
+            ble_link::notify(phrase_link::result(e.id, e.code, ""));
+            break;
+    }
+    if (holds && !g_updater.receiving()) g_typing.store(false);
+}
+
+// NimBLE host task: the phone's connection ended.
+void onPhoneGone() {
+    if (!g_updater.phoneGone()) return;
+    Serial.println("firmware: the phone left before the update was in; nothing changed");
+    g_typing.store(false);
+}
+
+// Loop task: an update that's all in.
+void install(uint8_t id) {
+    const bool ok = g_spare.finish();
+    ble_link::notify(phrase_link::result(id, ok ? phrase_link::Code::Typed : phrase_link::Code::UpdateFailed, ""));
+    Serial.println(ok ? "firmware: updated; restarting" : "firmware: the image is damaged; nothing changed");
+    if (!ok) {
+        g_typing.store(false);
+        return;
+    }
+    delay(500);  // the Result has to reach the phone
+    ESP.restart();
+}
+
 // NimBLE host task: one write from the phone.
 void onSendWrite(const uint8_t* data, size_t len, const phrase_link::Token& token) {
+    if (g_updater.takes(data, len)) {
+        onUpdateWrite(data, len, token);
+        return;
+    }
     const phrase_link::Event e = g_receiver.feed(data, len, token);
     switch (e.kind) {
         case phrase_link::Event::Kind::None: return;
@@ -74,6 +150,10 @@ void onSendWrite(const uint8_t* data, size_t len, const phrase_link::Token& toke
             return;
         case phrase_link::Event::Kind::Stop:
             if (g_typing.load() && g_job.fromPhone && g_job.id == e.id) g_stop.store(true);
+            return;
+        case phrase_link::Event::Kind::Jiggler:
+            if (e.jiggler != phrase_link::Jiggler::Ask) setJiggler(e.jiggler == phrase_link::Jiggler::On);
+            ble_link::notify(phrase_link::jigglerResult(e.id, g_jigglerOn.load()));
             return;
     }
 }
@@ -112,9 +192,10 @@ void saveInterval(uint32_t ms) {
 
 void status() {
     usb_keyboard::Port usb;
-    Serial.printf("status: usb %s, phone %s, key interval %u ms, %s\n", usb.ready() ? "ready" : "not ready",
+    Serial.printf("status: usb %s, phone %s, key interval %u ms, mouse jiggler %s, firmware %u%s, %s\n", usb.ready() ? "ready" : "not ready",
                   ble_link::phoneConnected() ? "connected" : ble_link::hasPhone() ? "bonded, not connected" : "none yet",
-                  unsigned(g_interval.load()), g_typing.load() ? "typing" : "idle");
+                  unsigned(g_interval.load()), g_jigglerOn.load() ? "on" : "off", unsigned(firmware_update::kVersion),
+                  app_slot::onTrial() ? " (on trial)" : "", g_typing.load() ? "typing" : "idle");
 }
 
 // The serial `forget` and the BOOT long press: the same forget, with the same wait for BOOT.
@@ -133,6 +214,8 @@ void command(const String& line) {
         g_stop.store(true);
     } else if (line == "forget") {
         forgetPhone("forget");
+    } else if (line == "jiggler on" || line == "jiggler off") {
+        setJiggler(line == "jiggler on");
     } else if (line.startsWith("interval ")) {
         const long ms = line.substring(9).toInt();
         if (ms < 0 || ms > 100) {
@@ -149,12 +232,14 @@ void command(const String& line) {
         delay(5000);
         if (!startJob(usb_typing::speedPhrase(size_t(n)), 0, false, false)) Serial.println("speed: busy");
     } else if (line.length() > 0) {
-        Serial.println("commands: heap, status, speed [n], interval <ms>, stop, forget");
+        Serial.println("commands: heap, status, speed [n], interval <ms>, jiggler on|off, stop, forget");
     }
 }
 
 String g_line;
 dongle_trust::Hold g_hold(kResetHoldMs);
+mouse_jiggler::Jiggler g_jiggler;  // loop task only
+firmware_update::Trial g_trial;    // loop task only
 
 }  // namespace
 
@@ -162,12 +247,15 @@ void setup() {
     pinMode(kBootPin, INPUT_PULLUP);
     g_job.text.reserve(phrase_link::kMaxPhrase);
     usb_keyboard::start();  // USB itself is up already: the core starts it for CDC on boot
+    Serial.println(firmware_update::kMarker);  // also keeps it in the image, for the app to find
+    if (app_slot::onTrial()) g_trial.start();
     loadInterval();
+    g_jigglerOn.store(ble_link::loadJiggler());
     if (xTaskCreate(typingTask, "typing", kTypingStack, nullptr, 5, &g_typingTask) != pdPASS) {
         Serial.println("couldn't start the typing task");
         return;  // no typing: don't take Sends
     }
-    if (!ble_link::start(onSendWrite)) Serial.println("ble: couldn't start");
+    if (!ble_link::start(onSendWrite, onPhoneGone)) Serial.println("ble: couldn't start");
     status();
     logHeap("boot");
 }
@@ -176,6 +264,19 @@ void loop() {
     if (g_hold.update(digitalRead(kBootPin) == LOW, millis())) {
         forgetPhone("BOOT held 5 s");
     }
+    const int arrived = g_install.exchange(-1);
+    if (arrived >= 0) install(uint8_t(arrived));
+    if (g_phoneAsked.exchange(false) && g_trial.keep()) {
+        Serial.println(app_slot::keep() ? "firmware: the phone is here; keeping this version"
+                                        : "firmware: couldn't keep this version");
+    }
+    if (g_trial.expired(millis()) && !g_typing.load()) {
+        Serial.println("firmware: the phone never came; going back to the version before");
+        g_trial.keep();  // one try
+        app_slot::undo();
+    }
+    usb_keyboard::Port usb;
+    g_jiggler.poll(g_jigglerOn.load(), usb.ready() && !g_typing.load(), millis(), usb_keyboard::moveMouse);
     while (Serial.available() > 0) {
         const char c = char(Serial.read());
         if (c == '\n' || c == '\r') {

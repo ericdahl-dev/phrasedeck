@@ -80,7 +80,8 @@ private struct JigglerToggle: View {
     var body: some View {
         VStack(alignment: .leading) {
             if let on = model.jiggler(of: helper) {
-                Toggle(isOn: Binding(get: { on }, set: change)) {
+                // A closure, not `set: change`: Xcode 26.6's compiler crashes on that in Release.
+                Toggle(isOn: Binding(get: { on }, set: { change(to: $0) })) {
                     Text("Mouse jiggler")
                     Text("Moves the pointer one pixel now and then, so the computer doesn't go idle.")
                 }
